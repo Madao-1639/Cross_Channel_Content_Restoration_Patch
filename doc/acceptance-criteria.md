@@ -16,6 +16,8 @@
 - [ ] **CG 解锁位点「不串号」**：4a 每个解锁对属于 Steam 编号集合；4b 有图名的解锁对等于 Steam **同一张图**的那一对；4c 还原段 `EVCC9XXX` 无一带解锁对（同闸第二组）—— 4b 不可省：只查集合会漏掉「合法值配错帧」
 - [ ] **三分区判据**（`splice_restoration.py` 的 `_keep_groups()`）：A 被覆盖区间的 Steam 解锁**提前**到删格前的存活格前缀（合规移动，不随显示走）；B 同名替换仍只搬 Steam 的 A/B；C 原版独有解锁一律抛弃（`EVCC9XXX` 不带解锁）（形状见 [call-chain.md](call-chain.md)「解锁指令的保留」，编号体系见 [file-formats.md](file-formats.md)「CG 解锁的旗标域」）
 - [ ] ws2 末尾 8 字节 == `(0x14 条数, 0f 条目数)` —— `MessageFlag.dat` 位图容量的来源，写错会实机崩溃（见 [engine-mechanics.md](engine-mechanics.md)「MessageFlag.dat」）
+- [ ] 官方 Steam 脚本定点修补（`resource/script_bugfixes.json`）逐条生效，且全库 363 个脚本 0 处 `LAYER_ORDER` 之外的非法槽名（`final_verification.check_script_bugfixes()`）
+- [ ] 视觉批次规范与图层遮挡守卫：相对 Steam 基线新增批外 `34`/`39`/`37`、异常 `64`/`65`/`66` 与无透明度改动的高槽不透明遮挡低槽均为 0（`final_verification.check_visual_batch_and_occlusion()`）
 
 ### 资源
 

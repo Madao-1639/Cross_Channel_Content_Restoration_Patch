@@ -131,7 +131,8 @@ AdvHD ≥1.9 有官方**语言包**机制：游戏目录下以 locale 命名的�
 | `tool/ws2disasm.py` | WS2 反汇编（363 个原生脚本 100% 覆盖） |
 | `tool/wsc2ws2.py` | WSC→WS2 逐指令转换（含 `convert_range` 切片模式） |
 | `tool/lng.py` | lng 编解码 + CCS 解析（`parse_ccs` / `parse_ccs_both`）+ **文本体例规则**（`fix_tail` / `normalize_zh`）+ 去说话人包裹 |
-| `tool/writer.py` | **结构写盘器**：还原插入 / 删格 / 名字框同步 / 借用语音删除 → ws2 字节。其文件内偏移 `fix` 列表覆盖 `0x06`、`0f` 条目内的 `06`、**`01` 的 `a`（指令内 +8）与 `b`（+12）** |
+| `tool/writer.py` | **结构写盘器**：还原插入 / 删格 / 名字框同步 / 借用语音删除 / 跨块清槽与 `bg01→ev` 防遮挡守卫 → ws2 字节。其文件内偏移 `fix` 列表覆盖 `0x06`、`0f` 条目内的 `06`、**`01` 的 `a`（指令内 +8）与 `b`（+12）** |
+| `tool/script_bugfix.py` | **官方脚本定点修补原语**：读取 `resource/script_bugfixes.json`，按解码态唯一锚点替换并重定基全脚本绝对偏移（`0x01.a/b`、`0x02`、`0x06`、`0x0f` 条目内 `0x06`），提供消费端与验收闸共用的校验函数 |
 | `tool/textplan.py` | **表 → 写盘计划**：逐格处置展开、尾标记、名字框、随行演出（原在写盘器里） |
 | `tool/rename_map.py` | 资源**改名表**（原版名 → 本补丁名） |
 | `tool/archprobe.py` | 归档探针：运行时可用资源名集合 / PNA 层数（原在 `splice_restoration` 里） |
@@ -142,7 +143,7 @@ AdvHD ≥1.9 有官方**语言包**机制：游戏目录下以 locale 命名的�
 
 ### 流程脚本（`script/`）—— 按角色分
 
-**入口**：`build_patch.py`（流水线总控；`--bootstrap` 从 `backup/` 起底）、`generate_payload.py`（增量包）、`pack.sh`（PyInstaller 打包安装器）。**流水线步骤**（顺序与阶段划分见 `build_patch.py` 的文档头）：写盘之前：`verify_text_map_structure` · `check_reset_state`；写盘：`apply_graphic_overrides` · `splice_restoration` · `splice_ccb2017_branch` · `build_original_stage` · `apply_text_map` · `import_missing_voices` · `audit_choices` · `build_script_arc` · `apply_caption_utf8` · `build_lang_dll` · `build_nametable` · `apply_sysgraphic`；写盘之后：`verify_text_map` · `audit/audit_row_alignment` · `audit/audit_cg_unlock` · `final_verification`。**引导步**（仅 `--bootstrap`）：`build_cg_map` · `build_restored_cgs` · `renumber_evcc9xxx`。**独立核对工具**（不进流水线）：`renumber_evcc9xxx.py`（`EVCC9XXX` 编号对照，`--check`）。**目录分组**（`script/` 根只放入口与流水线步骤）：
+**入口**：`build_patch.py`（流水线总控；`--bootstrap` 从 `backup/` 起底）、`generate_payload.py`（增量包）、`pack.sh`（PyInstaller 打包安装器）。**流水线步骤**（顺序与阶段划分见 `build_patch.py` 的文档头）：写盘之前：`verify_text_map_structure` · `check_reset_state`；写盘：`apply_graphic_overrides` · `splice_restoration` · `splice_ccb2017_branch` · `build_original_stage` · `apply_text_map` · `apply_script_bugfixes` · `import_missing_voices` · `audit_choices` · `build_script_arc` · `apply_caption_utf8` · `build_lang_dll` · `build_nametable` · `apply_sysgraphic`；写盘之后：`verify_text_map` · `audit/audit_row_alignment` · `audit/audit_cg_unlock` · `final_verification`。**引导步**（仅 `--bootstrap`）：`build_cg_map` · `build_restored_cgs` · `renumber_evcc9xxx`。**独立核对工具**（不进流水线）：`renumber_evcc9xxx.py`（`EVCC9XXX` 编号对照，`--check`）。**目录分组**（`script/` 根只放入口与流水线步骤）：
 
 - `script/internalize/` —— 把**外部来源的数据搬进仓库**，各跑一次；跑完构建不再需要外部目录：`extract_carried_lng` · `extract_carried_soundlevel`
 - `script/gen/` —— **手工生成 `resource/` 的输入表**（产出的就是流水线输入）：`build_original_audio` · `build_voice_plan`

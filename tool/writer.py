@@ -224,28 +224,57 @@ def _raw_slot34(x):
     return 's' + str(x.fields.get('slot'))
 
 
-def fix_injected_slots(blob, bound, inj):
+def fix_injected_slots(blob, bound, inj, inj_bg=None):
     """给**注入块**补「换槽前清槽」：块内每个 `34`，若**同族**（名前 4 字符）此刻还绑在别的槽上，
     就先发一条 `37 <那个槽>` 把它清掉 —— 否则同一个角色会**两个槽同屏**（重叠）。
 
     `bound` = `{槽名: 族}`，`inj` = **此刻占着该槽的是不是注入块摆的**（槽名集合），
-    两者都由调用方在**流式重建**过程中维护（只认 `34` 绑定 / `37` 清除）。
-    返回改写后的字节；同时把本块绑定更新进 `bound` / `inj`。
+    `inj_bg` = 注入块此刻占用的 `bg01` 等高于 `ev` 的背景槽集合（防后续骨架 `33 ev` 被盖），
+    均由调用方在**流式重建**过程中维护。
+    当 `34` 已位于 `64...65` 批内时直接插入 `37`（与 `34` 同批）；若意外在批外则包 `64...65`。
+    返回改写后的字节；同时把本块绑定更新进 `bound` / `inj` / `inj_bg`。
     """
     ins = ws2disasm.disassemble(blob)
     if not ins:
         return blob
     out, pos = bytearray(), 0
+    in_batch = False
     for x in ins:
         out += blob[pos:x.offset]
         pos = x.offset + x.size
-        if x.opcode == 0x34:
+        if x.opcode == 0x64:
+            in_batch = True
+        elif x.opcode in (0x65, 0x66):
+            in_batch = False
+        elif x.opcode == 0x37:
+            nm = (x.fields.get('name') or '').lower()
+            if nm == '*':
+                bound.clear(); inj.clear()
+                if inj_bg is not None:
+                    inj_bg.clear()
+            else:
+                bound.pop(nm, None); inj.discard(nm)
+                if inj_bg is not None:
+                    inj_bg.discard(nm)
+        elif x.opcode == 0x33:
+            s33 = (x.fields.get('slot') or '').lower()
+            if inj_bg is not None and s33 in ('bg01', 'bg02'):
+                inj_bg.add(s33)
+        elif x.opcode == 0x34:
             s = _raw_slot34(x)
             f = (x.fields.get('file') or '')[:4].upper()
+            clears = []
             for s2, f2 in sorted(bound.items()):
                 if f2 == f and s2 != s:
-                    out += b'\x37' + s2.encode('ascii') + b'\x00'   # 先清掉同族的另一个槽
+                    clears.append(s2)
                     bound.pop(s2, None); inj.discard(s2)
+            if clears:
+                cbytes = b''.join(b'\x37' + s2.encode('ascii') + b'\x00' for s2 in clears)
+                if in_batch:
+                    out += cbytes                                    # 已在 64...65 批内，直接同批清除
+                else:
+                    out += (b'\x64\x00' + cbytes
+                            + b'\x65\x00\x00\x00' + struct.pack('<f', 0.5) + bytes(6))
             bound[s] = f
             inj.add(s)
         out += blob[x.offset:x.offset + x.size]
@@ -295,6 +324,7 @@ def rebuild(raw, ins, plan, drops=frozenset(), vc=None, del2e=frozenset(), plan2
     nxt = {ins[j].offset: ins[j + 1] for j in range(len(ins) - 1)}
     bound = {}                      # {槽名: 立绘族} —— 流式维护，供「换槽前清槽」判据用
     inj = set()                     # 此刻占着该槽的是「注入块摆的」—— 只有它会成为被清对象
+    inj_bg = set()                  # 注入块占用的 bg01/bg02 槽（防遮挡后续骨架 33 ev）
     for i in ins:
         out += raw[pos:i.offset]
         pos = i.offset + i.size
@@ -308,7 +338,7 @@ def rebuild(raw, ins, plan, drops=frozenset(), vc=None, del2e=frozenset(), plan2
             _st = (stage or {}).get(-1, [])
             for _j, (prefix, text, _zh, *_v) in enumerate(plan[-1]):
                 if _j < len(_st) and _st[_j]:
-                    out += fix_injected_slots(_st[_j], bound, inj)   # 随行演出（含换槽前清槽）
+                    out += fix_injected_slots(_st[_j], bound, inj, inj_bg)   # 随行演出（含换槽前清槽）
                 if _v and _v[0]:
                     out += mk2e(_v[0])
                 out += mk15(prefix)
@@ -331,7 +361,7 @@ def rebuild(raw, ins, plan, drops=frozenset(), vc=None, del2e=frozenset(), plan2
         # 用于「台词取自原版、但 Steam 骨架没把说话人立绘摆上屏」的格（见 resource/text_map_stage.json）。
         # 发在 `2e`/`15`/`14` 之前（原生顺序），且必须在 `remap` 之前（否则跳转偏移会指到它）。
         if cell_stage and i.opcode in (0x14, 0x0f) and cell_stage.get(si):
-            out += fix_injected_slots(cell_stage[si], bound, inj)
+            out += fix_injected_slots(cell_stage[si], bound, inj, inj_bg)
         # `plan2e={占位序: 文件名}` ⇒ 给该格**补挂**一条 `2e`。
         # 位置与原生一致：`15`(清名) … `2e` … `15 <名>` … `14`，故发在缓冲的 `15` **之前**。
         if i.opcode == 0x14 and plan2e and si in plan2e and si not in drops:
@@ -342,6 +372,15 @@ def rebuild(raw, ins, plan, drops=frozenset(), vc=None, del2e=frozenset(), plan2
         # ⚠️ 只清**注入来源**的槽：骨架原生的同族双槽是原生行为，一律不动。
         #    （口径：族 = 文件名前 4 字符；在每个 `14` 处采样槽占用；数「状态跳变」处数。
         #      `backup/Rio.arc` 全库 = **6 处**。）
+        if i.opcode == 0x33:
+            _s33 = (i.fields.get('slot') or '').lower()
+            if _s33 == 'ev' and inj_bg:
+                # 注入块曾把背景/CG 挂在高于 ev 的 bg01/bg02 且骨架本批未清 ⇒ 先同批清掉，防全不透明遮挡
+                for _sb in sorted(inj_bg):
+                    out += b'\x37' + _sb.encode('ascii') + b'\x00'
+                inj_bg.clear()
+            elif _s33 in inj_bg:
+                inj_bg.discard(_s33)
         if i.opcode == 0x34:
             _s = _raw_slot34(i); _f = (i.fields.get('file') or '')[:4].upper()
             for _s2, _f2 in sorted(bound.items()):
@@ -386,21 +425,30 @@ def rebuild(raw, ins, plan, drops=frozenset(), vc=None, del2e=frozenset(), plan2
                 if _v:
                     fix.append((len(out) + _off, _v))
         out += body
+        if i.opcode == 0x33:
+            _s33 = (i.fields.get('slot') or '').lower()
+            if _s33 == 'ev' and inj_bg:
+                # 注入块曾把背景/CG 挂在高于 ev 的 bg01/bg02 且骨架本批未清 ⇒ 先同批清掉，防全不透明遮挡
+                for _sb in sorted(inj_bg):
+                    out += b'\x37' + _sb.encode('ascii') + b'\x00'
+                inj_bg.clear()
+            elif _s33 in inj_bg:
+                inj_bg.discard(_s33)
         if i.opcode == 0x34:                     # 骨架自己的立绘绑定也进状态
             _s = _raw_slot34(i)
             bound[_s] = (i.fields.get('file') or '')[:4].upper()
             inj.discard(_s)                      # 骨架摆的不是「注入来源」
         elif i.opcode == 0x37:
-            _n = i.fields.get('name')
+            _n = (i.fields.get('name') or '').lower()
             if _n == '*':
-                bound.clear(); inj.clear()
+                bound.clear(); inj.clear(); inj_bg.clear()
             else:
-                bound.pop(_n, None); inj.discard(_n)
+                bound.pop(_n, None); inj.discard(_n); inj_bg.discard(_n)
         _st = (stage or {}).get(at_key, []) if at_key is not None else []
         for _j, (prefix, text, _zh, *_v) in enumerate(new_at):
             # 该行在原版**有画面演出** ⇒ 先原样补回（与就地插入同一套转换器转出的字节）
             if _j < len(_st) and _st[_j]:
-                out += fix_injected_slots(_st[_j], bound, inj)       # 含「换槽前清槽」
+                out += fix_injected_slots(_st[_j], bound, inj, inj_bg)       # 含「换槽前清槽」
             # 该行在原版**有录音** ⇒ 照原生布局先发一条 `2e`（`2e` … `15 <名>` … `14`）
             if _v and _v[0]:
                 out += mk2e(_v[0])

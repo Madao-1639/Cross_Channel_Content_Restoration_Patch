@@ -15,6 +15,7 @@
 | `text_map_vc.json` | 逐格**覆盖**：名字框 / 删借用语音 | `apply_text_map` |
 | `text_map_stage.json` | 演出覆盖层（洞 2，手工 30 格） | `apply_text_map` / `build_original_stage` / `tool.writer` |
 | `text_map_stage_verdicts.jsonl` | 上表的**来源台账**（30 行，写盘不读） | （无消费者，纯溯源） |
+| `script_bugfixes.json` | 官方 Steam 脚本**槽名笔误**定点修补表（3 条） | `tool.script_bugfix` / `apply_script_bugfixes` / `final_verification` |
 | `scene_slices.json` | 还原场景的**插入范围**（11 场景 + 1 截头宿主） | `splice_restoration` / `build_cg_map` / `check_reset_state` |
 | `cg_map.json` | 事件 CG 的**改名**映射（36 改名 / 37 全量） | `rename_map` / `build_restored_cgs` / `build_cg_map` / `renumber_evcc9xxx` |
 | `speaker_map.json` | 角色名称 + 语音通道 + 立绘前缀（**唯一来源**，90 条） | `build_nametable` / `wsc2ws2` / `speaker` / `tool.writer` / `final_verification` |
@@ -125,6 +126,10 @@
 >     消失、且不切换」的成因）。
 >     ⚠️ **只清注入来源**：骨架原生的同族双槽（`backup` 全库 6 处，如 `CCA0002` 的 `st01+st03`）
 >     是原生行为，**一律不动**。
+
+### `script_bugfixes.json` —— 官方 Steam 脚本槽名笔误修补表
+
+登记 Steam 原档自身的脚本槽名笔误（解码态 `before_hex` / `after_hex` 唯一锚点，3 条：`CCA0030_EN` 开场 `33 bg0*1*` → `bg01`、`CCA0030_EN` 倒计时 `*1*` 拍 `37 02` → `bg02`、`CCA0027_EN` `37 06` → `st06`）。由 `tool/script_bugfix.py` 执行锚点替换与全脚本绝对偏移重定基（`0x01.a/b`、`0x02`、`0x06`、`0x0f` 条目内 `0x06`），`script/apply_script_bugfixes.py` 幂等落盘，`final_verification.check_script_bugfixes()` 逐条回读并断言全库 363 个脚本 0 处非法槽名。
 
 ## 范围与资源
 

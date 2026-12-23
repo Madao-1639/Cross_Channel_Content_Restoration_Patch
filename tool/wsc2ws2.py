@@ -310,6 +310,12 @@ class ConvertOptions:
         self.portrait_big_only = kw.get('portrait_big_only', False)
 
 
+# 立绘默认淡入与清立绘淡出（取自 Steam 原生 64...65 众数：
+# 纯立绘批 5,495/6,875 = (0.3s, mode=0)；清立绘 / 清+立绘批众数 = (0.5s, mode=0)）
+PORTRAIT_FADE = 0.3
+CLEAR_FADE = 0.5
+
+
 def _f32(x):
     return struct.pack('<f', x)
 
@@ -369,6 +375,11 @@ class _Emitter:
         self.choice_index = 0  # 本脚本内第几张选项表（用于逐表取 Steam 目标）
         self.slice_mode = opts.slice_mode
         self._lead_textbox_suppressed = False   # 切片模式只抑制开头的第一条 16
+        # 延迟闭合的视觉批次（64 ... 65/66）：保证 33/34/37/39/46 全部落在标准批内，
+        # 且紧邻同拍的背景+立绘 / 同框多立绘 / 清旧摆新自动合并到同一转场。
+        self.vis_batch = None                   # None | 'bg' | 'portrait' | 'clear' | 'clear+portrait'
+        self.vis_fade = 0.0
+        self.vis_mode = 0
 
     # -- 基础设施 ----------------------------------------------------------
     def warn(self, msg):
@@ -383,7 +394,36 @@ class _Emitter:
 
     def mark_labels(self, ins):
         if ins.offset in self.jump_targets:
+            self.close_vis_batch()              # 跳转落点不得落在未闭合的 64 批内
             self.labels.setdefault(ins.offset, len(self.out))
+
+    def open_vis_batch(self, kind, fade, mode, close_textbox=False):
+        """开启或并入当前 `64 ... 65` 视觉批次。"""
+        if self.vis_batch is not None:
+            if kind == 'bg':
+                self.close_vis_batch()
+            else:
+                if self.vis_batch == 'bg':
+                    return                      # 背景+立绘/清槽同拍合并入同一转场
+                if self.vis_batch != kind:
+                    self.vis_batch = 'clear+portrait'
+                    self.vis_fade = CLEAR_FADE
+                    self.vis_mode = 0
+                return
+        if close_textbox:
+            self.raw(b'\x16\x00\x00')
+            self.textbox_open = False
+        self.raw(b'\x64\x00')
+        self.vis_batch = kind
+        self.vis_fade = fade
+        self.vis_mode = mode
+
+    def close_vis_batch(self):
+        """用 `65 00 00 00 <f32 fade> <u32 0> <u16 mode>` 闭合当前视觉批次。"""
+        if self.vis_batch is None:
+            return
+        self.raw(b'\x65\x00\x00\x00' + _f32(self.vis_fade) + _u32(0) + _u16(self.vis_mode))
+        self.vis_batch = None
 
     def raw(self, b):
         self.out += b
@@ -406,6 +446,7 @@ class _Emitter:
 
     # -- WS2 模板发射 ------------------------------------------------------
     def emit_voice(self, name):
+        self.close_vis_batch()
         fname = self.rename(name).upper() + '.OGG'
         self.raw(b'\x2e\x28' + self.voice_channel(name).encode('ascii') + b'\x00'
                  + fname.encode('ascii') + b'\x00' + VOICE_TAIL)
@@ -446,6 +487,7 @@ class _Emitter:
         # doc/localization.md "翻译来源"；还原段已验证此关系）
         self.report['dialogue_wsc_ids'].append(ins.fields['id'])
 
+        self.close_vis_batch()
         if self.pending_voice is not None:
             self.emit_voice(self.pending_voice)
             self.pending_voice = None
@@ -488,16 +530,19 @@ class _Emitter:
             self.textbox_open = True
 
     def emit_image_block(self, name, fade):
-        """0x46 与 0x48-05 -> 背景块（bg01 槽 + LAYER_ORDER + 65 渐变）。"""
+        """0x46 与 0x48-05 -> 背景/CG 块（EVCC* 走 ev 槽，其余走 bg01 槽；延迟闭合 64...65）。"""
         fname = self.rename(name) + '.PNG'
+        # 事件 CG（EVCC*）走原生 `ev` 槽（实测 Steam 460 处全走 `ev`，无 7B 限制）；
+        # 避免写进更高层 `bg01` 在回归 Steam 原生 `33 ev` 时造成全不透明遮挡（如 CCB2007_EN）。
+        slot = 'ev' if fname.upper().startswith('EVCC') else self.opts.bg_slot
+        slot_b = slot.encode('ascii') + b'\x00'
         self.report['images'].append(('bg', name, fname))
-        self.raw(b'\x16\x00\x00\x64\x00\x37\x2a\x00'
-                 + b'\x33' + self.opts.bg_slot.encode('ascii') + b'\x00'
+        self.open_vis_batch('bg', fade, 2, close_textbox=True)
+        self.raw(b'\x37\x2a\x00'
+                 + b'\x33' + slot_b
                  + fname.encode('ascii') + b'\x00\x01\x01'
                  + LAYER_ORDER + VAR_10_13
-                 + b'\x46' + self.opts.bg_slot.encode('ascii') + b'\x00' + bytes(19)
-                 + b'\x65\x00\x00\x00' + _f32(fade) + _u32(0) + _u16(2))
-        self.textbox_open = False
+                 + b'\x46' + slot_b + bytes(19))
         self.suppress_next_wait = True   # 紧随的 0x4a 是渐变等待，已并入 65
         self.expire_fade()
         self.count('image_block')
@@ -540,6 +585,7 @@ class _Emitter:
         if x_override is not None:
             self.count('portrait_x_override')
         self.report['images'].append(('portrait', name, fname))
+        self.open_vis_batch('portrait', PORTRAIT_FADE, 0)
         self.raw(b'\x34' + s + fname.encode('ascii') + b'\x00\x01\x01'
                  + b'\x39' + s + attrs
                  + LAYER_ORDER
@@ -550,6 +596,7 @@ class _Emitter:
         self.count('portrait_block')
 
     def emit_se(self, name):
+        self.close_vis_batch()
         fname = self.rename(name).upper()
         self.report['sounds'].append(('se', name, fname))
         self.raw(b'\x28' + self.opts.se_slot.encode('ascii') + b'\x00'
@@ -558,6 +605,7 @@ class _Emitter:
         self.count('se')
 
     def emit_bgm_play(self, name):
+        self.close_vis_batch()
         fname = self.rename(name).upper() + '.OGG'
         self.report['sounds'].append(('bgm', name, fname))
         self.raw(b'\x1e' + self.opts.bgm_slot.encode('ascii') + b'\x00'
@@ -572,6 +620,7 @@ class _Emitter:
         self.count('bgm_play')
 
     def emit_bgm_stop(self):
+        self.close_vis_batch()
         self.report['sounds'].append(('bgm_stop', None, None))
         self.raw(b'\x1f' + self.opts.bgm_slot.encode('ascii') + b'\x00'
                  + _f32(self.opts.bgm_stop_fade))
@@ -590,17 +639,22 @@ class _Emitter:
                       % fname)
             return
         self.report['masks'].append((name, fname))
+        if self.vis_batch is None:
+            self.raw(b'\x64\x00')
         self.raw(b'\x66' + fname.encode('ascii') + b'\x00\x65\x64\x00\x00'
                  + _f32(self.opts.mask_fade) + _u32(0) + b'\x02\x00')
+        self.vis_batch = None
         self.count('mask')
 
     def emit_wait(self, ms):
+        self.close_vis_batch()
         self.raw(b'\x11timer01\x00\x00' + _f32(ms / 1000.0)
                  + b'\x12timer01\x00\x01\x00')
         self.count('wait')
 
     def emit_exit(self, target, b_flag, source):
         """07 <target> | ff a b —— WS2 场景出口。"""
+        self.close_vis_batch()
         self.exit_label_off = len(self.out)
         if target:
             self.raw(b'\x07' + target.encode('ascii') + b'\x00')
@@ -657,6 +711,7 @@ class _Emitter:
                       % (count, mode, len(ladder_idx),
                          len(steam_targets) if steam_targets else None))
 
+        self.close_vis_batch()
         self.report['choices'].append({'count': count, 'mode': mode,
                                        'texts': [it['text'] for it in items]})
         self.raw(b'\x0e\x0b\x00' + bytes([count]) + b'\x00\x01')
@@ -749,6 +804,7 @@ class _Emitter:
                 slot = None if show else (self.hide_slot_by_off.get(ins.offset)
                                           or self.slot_of_bit.get(bit))
                 if slot:
+                    self.open_vis_batch('clear', CLEAR_FADE, 0)
                     self.raw(b'\x37' + slot.encode('ascii') + b'\x00')
                     self.count('clear_sprite')
                 elif bit is not None and bit not in self.portrait_bits:
@@ -762,6 +818,7 @@ class _Emitter:
                 self._stage_choice_raw(ins)
                 self.emit_choice(i, ins)
             elif op == 0x06:
+                self.close_vis_batch()
                 self.raw(b'\x06@@@@')                  # u32 占位，apply_fixups 修正
                 self.fixups.append((len(self.out) - 4, ins.fields['target_offset']))
                 self.count('jump')
@@ -824,6 +881,7 @@ class _Emitter:
                 self.emit_mask(ins.fields['name'])
             elif op in (0x4a, 0x82):
                 ms = ins.fields['b'] if op == 0x4a else ins.fields['ms']
+                self.close_vis_batch()
                 if op == 0x4a and self.suppress_next_wait:
                     self.suppress_next_wait = False   # 渐变等待已并入图像块 65
                     self.count(None, op)
@@ -862,6 +920,7 @@ class _Emitter:
                 self._flush_voice_orphan()
             i += 1
 
+        self.close_vis_batch()
         self.apply_fixups()
         return bytes(self.out)
 

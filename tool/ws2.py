@@ -78,29 +78,43 @@ def _walk(decoded):
 
 
 def seam_clear(decoded, want_slots):
-    """在**末尾那句对话之后**补 `37 <stNN>`，返回新解码流（无需则原样返回）。
+    """在**末尾那句对话之后**补 `64 00 | 37 <stNN>... | 65 (0.5s, mode=0)`，返回新解码流（无需则原样返回）。
 
     用途（接缝类，2026-10-14）：原版在末句之后**清了立绘**再切背景，而本补丁的尾段按流水线口径
     取自 **Steam 原档**（Steam 删节版那里本来没立绘，所以它不需要清）⇒ 还原段把立绘留在屏上，
     立绘就挂到下一脚本才清。判据 = 「原版该处隐藏的槽位」∩「产物末句后仍在屏的槽位」。
-    只插在最后一个 `14` 之后（= 尾段起点），不改尾段内部字节（不动它的 `01` 偏移重算）。
+    插在最后一个 `14`（及其紧随尾清框 `15`）之后，以标准 `64...65` 视觉批次发出，并走
+    `script_bugfix.rebase_script()` 保证若尾段含文件内绝对偏移也能安全重定基。
     """
-    on, snap, last = set(), set(), None
-    for end, (op, fields) in _walk(decoded):
-        if op == 0x39:
-            on.add((fields.get('name') or '').lower())
-        elif op == 0x37:
-            nm = (fields.get('name') or '').lower()
+    from tool import script_bugfix, ws2disasm
+    ins_list = ws2disasm.disassemble(decoded)
+    on, snap, last_idx = set(), set(), None
+    for idx, x in enumerate(ins_list):
+        if x.opcode == 0x39:
+            on.add((x.fields.get('name') or '').lower())
+        elif x.opcode == 0x37:
+            nm = (x.fields.get('name') or '').lower()
             on.clear() if nm == '*' else on.discard(nm)
-        elif op == 0x14:
-            last, snap = end, set(on)
-    if last is None:
+        elif x.opcode == 0x14:
+            last_idx, snap = idx, set(on)
+    if last_idx is None:
         return decoded
     hit = sorted(set(s.lower() for s in want_slots) & snap)
     if not hit:
         return decoded
-    ins = b''.join(b'\x37' + s.encode('ascii') + b'\x00' for s in hit)
-    return decoded[:last] + ins + decoded[last:]
+    # 若末句紧随尾清框 `15`，插在其后，不拆散 `14` 与它的尾清框
+    ins_idx = last_idx + 1
+    if ins_idx < len(ins_list) and ins_list[ins_idx].opcode == 0x15:
+        ins_idx += 1
+    batch = (b'\x64\x00'
+             + b''.join(b'\x37' + s.encode('ascii') + b'\x00' for s in hit)
+             + b'\x65\x00\x00\x00' + struct.pack('<f', 0.5) + bytes(6))
+    if ins_idx >= len(ins_list):
+        return decoded + batch
+    anchor = ins_list[ins_idx]
+    orig_anchor = decoded[anchor.offset:anchor.offset + anchor.size]
+    return script_bugfix.rebase_script(
+        decoded, [(anchor.offset, anchor.offset + anchor.size, batch + orig_anchor)])
 
 
 # 0x34 <slot> 00 <STEM>.PNA 00 01 01

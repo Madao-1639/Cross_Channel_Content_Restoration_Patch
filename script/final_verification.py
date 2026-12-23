@@ -14,8 +14,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from tool import (arcbuild, layers, lng as lngmod, luac53, peres, pna, ptf, ttfnames,
-                  ws2, ws2disasm)  # noqa: E402
+from tool import (arcbuild, layers, lng as lngmod, luac53, peres, pna, ptf,
+                  script_bugfix, ttfnames, ws2, ws2disasm)  # noqa: E402
 
 # 控制台按 UTF-8 输出（与流水线里其余脚本一致）。缺这一句时，**失败消息里任何 GBK 编不出的字符
 # 都会在 `print` 处抛 UnicodeEncodeError、把整套验收中止** —— 而失败消息恰恰是带 `−`/`⇒` 那些。
@@ -1188,6 +1188,121 @@ def check_voice_format_and_sidecar():
         ok('`.soundlevel` 侧车 %d 条 ≥ 下限 %d（backup + 表外清单）' % (n, floor))
 
 
+def check_script_bugfixes(rio):
+    """官方 Steam 脚本槽名笔误修补闸 + 全库 `LAYER_ORDER` 合法槽名断言（三处同步）。"""
+    print('\n== Script bugfixes & valid layer slots ==')
+    n_rules, n_scripts, errs = script_bugfix.verify_rules_on_rio(rio)
+    if n_rules == 0 or n_scripts == 0:
+        fail('官方脚本修补闸计数为 0（rules=%d, scripts=%d）' % (n_rules, n_scripts))
+        return
+    if errs:
+        for e in errs[:10]:
+            fail(e)
+        if len(errs) > 10:
+            fail('（另有 %d 处异常）' % (len(errs) - 10))
+    else:
+        ok('官方脚本定点修补 %d/%d 条生效；全库 %d 个脚本 0 处非法槽名' % (n_rules, n_rules, n_scripts))
+
+
+def check_visual_batch_and_occlusion(rio):
+    """视觉批次规范闸（批外 34/39/37 与悬空/相邻 64/65/66）+ 高槽不透明遮挡闸。"""
+    print('\n== Visual batch grammar & layer occlusion ==')
+    idx = {k.upper(): v for k, v in rio.items()}
+
+    def scan_outside(arc_map):
+        out = {'out34': 0, 'out39': 0, 'out37': 0, 'nested64': 0, 'dangling65': 0, 'dangling66': 0, 'adj': 0}
+        details = []
+        for name in sorted(k for k in arc_map if k.endswith('.WS2')):
+            ins = ws2disasm.disassemble(ws2.decode(arc_map[name]))
+            in_b = False
+            last_end = -2
+            for j, x in enumerate(ins):
+                op = x.opcode
+                if op == 0x64:
+                    if in_b:
+                        out['nested64'] += 1
+                    in_b = True
+                elif op in (0x65, 0x66):
+                    if not in_b:
+                        out['dangling65' if op == 0x65 else 'dangling66'] += 1
+                        details.append('%s @0x%x dangling 0x%02x' % (name, x.offset, op))
+                    if j == last_end + 1:
+                        out['adj'] += 1
+                        details.append('%s @0x%x adjacent 65/66' % (name, x.offset))
+                    in_b = False
+                    last_end = j
+                elif not in_b:
+                    if op == 0x34 and x.fields.get('tag') == ord('s'):
+                        out['out34'] += 1
+                        details.append('%s @0x%x out34 %s' % (name, x.offset, x.fields.get('file')))
+                    elif op == 0x39:
+                        out['out39'] += 1
+                    elif op == 0x37:
+                        out['out37'] += 1
+                        details.append('%s @0x%x out37 %s' % (name, x.offset, x.fields.get('name')))
+        return out, details
+
+    b_out, _ = scan_outside(STEAM_IDX)
+    a_out, a_det = scan_outside(idx)
+    deltas = {k: a_out[k] - b_out[k] for k in a_out if a_out[k] > b_out[k]}
+    if deltas:
+        fail('视觉批次规范偏离（相对 Steam 基线新增）：%s；例：%s' % (deltas, a_det[:6]))
+    else:
+        ok('视觉批次规范：相对 Steam 基线新增批外 34/39/37 与异常 64/65/66 均为 0（核了 %d 个脚本）'
+           % sum(1 for k in idx if k.endswith('.WS2')))
+
+    # 高槽不透明遮挡闸：检查所有未改透明度的高槽（如 bg01 盖 ev、bg02/st* 盖下层）
+    lo = next(i.fields['names'] for i in ws2disasm.disassemble(ws2.decode(idx['LAYER_ORDER.WS2']))
+              if i.opcode == 0x3f)
+    rank = {s.lower(): n for n, s in enumerate(lo)}
+
+    def scan_unmod_bg_ev(arc_map):
+        """追踪无透明度改动的 0x33 高槽（不含刻意双层揭示 CCE0001_EN st01:T1.PNG->bg02:END.PNG）。"""
+        hits = []
+        for name in sorted(k for k in arc_map if k.endswith('.WS2')):
+            slots = {}
+            in_b = False
+            b_loads = []
+            bid = 0
+            for j, x in enumerate(ws2disasm.disassemble(ws2.decode(arc_map[name]))):
+                op = x.opcode
+                if op == 0x64:
+                    bid += 1; in_b = True; b_loads = []
+                elif op == 0x37:
+                    nm = x.fields['name'].lower()
+                    slots.clear() if nm == '*' else slots.pop(nm, None)
+                elif op == 0x33:
+                    s = x.fields['slot'].lower()
+                    fn = x.fields['file'].upper()
+                    if in_b:
+                        b_loads.append((s, fn))
+                    slots[s] = {'fn': fn, 'bid': bid, 'alpha_mod': False}
+                elif op == 0x46:
+                    s = x.fields['name'].lower()
+                    if s in slots and tuple(x.fields['cfg']) != (0, 0, 0):
+                        slots[s]['alpha_mod'] = True
+                elif op in (0x65, 0x66):
+                    for hs, st in slots.items():
+                        hr = rank.get(hs, -1)
+                        if hr <= 0 or st['bid'] == bid or st['alpha_mod']:
+                            continue
+                        # 只针对明确纯色/全屏图名或 bg01->ev 的全不透明风险
+                        low = [(ls, lf) for ls, lf in b_loads if rank.get(ls, 999) < hr]
+                        if not low:
+                            continue
+                        if hs == 'bg01' or st['fn'] in ('BLACK.PNG', 'WHITE.PNG') or st['fn'].startswith(('BGCC', 'EVCC')):
+                            hits.append((name, hs, st['fn'], low))
+                    in_b = False; b_loads = []
+        return hits
+
+    b_occ = set((n, hs, fn) for n, hs, fn, _ in scan_unmod_bg_ev(STEAM_IDX))
+    a_occ = [x for x in scan_unmod_bg_ev(idx) if (x[0], x[1], x[2]) not in b_occ]
+    if a_occ:
+        fail('新增高槽不透明遮挡低槽候选 %d 处：%s' % (len(a_occ), a_occ[:5]))
+    else:
+        ok('高槽不透明遮挡：相对 Steam 基线新增 0 处（含 bg01->ev 层级守卫）')
+
+
 def main():
     check_arc_integrity()
 
@@ -1220,6 +1335,8 @@ def main():
     check_voice_channels(rio)
     check_ws2_trailer(rio)
     check_seam_sprite_clear(rio)
+    check_script_bugfixes(rio)
+    check_visual_batch_and_occlusion(rio)
     check_voice_format_and_sidecar()
     check_caption_utf8()
     check_sysgraphic()

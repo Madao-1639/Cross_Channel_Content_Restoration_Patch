@@ -18,6 +18,7 @@
     splice_restoration       把源 WSC 的删除区间就地插入 12 个宿主
     build_original_stage     插入行随行的原版画面演出 -> resource/original_stage.json
     apply_text_map           按 resource/text_map.json **一次产出结构 + lng**（含名字框、语音、演出）
+    apply_script_bugfixes    按 resource/script_bugfixes.json 修补官方 Steam 脚本槽名笔误（含绝对偏移重定基）
     import_missing_voices    补入扩覆盖范围所需的原版语音（**采样率对齐 48000**）—— 须在 apply_text_map 之后
     audit_choices            选项（`0f`）池位 / 条数 / 槽位内容三项检查 —— 须在产出 lng 之后
     build_nametable          从 resource/speaker_map.json 生成 NameTable.txt
@@ -299,6 +300,8 @@ STEPS = [
     #    ↑ 插入行随行演出 → resource/original_stage.json；**必须在 apply_text_map 之前**（后者读它）
     (PHASE_WRITE, 'apply_text_map.py', ('--write',), A),
     #    ↑ 按表**一次产出结构 + lng**（两趟各自生成会静默不一致）
+    (PHASE_WRITE, 'apply_script_bugfixes.py', ('--write',), A),
+    #    ↑ 按 resource/script_bugfixes.json 修补官方 Steam 脚本槽名笔误（全脚本重定基，幂等）
     (PHASE_WRITE, 'import_missing_voices.py', ('--write',), A),
     #    ↑ **必须在 apply_text_map 之后**：还原行的 `2e` 是它发的，排在前面会漏 303 条、
     #      12 处悬空引用（`CCD4003A` 等）
