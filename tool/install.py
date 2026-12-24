@@ -114,6 +114,7 @@ _ARC_LABELS = {
     'Rio.arc': ('Rio.arc（剧情脚本）', 'Rio.arc (story scripts)'),
     'Chip2.arc': ('Chip2.arc（事件 CG）', 'Chip2.arc (event CGs)'),
     'Voice.arc': ('Voice.arc（语音）', 'Voice.arc (voice tracks)'),
+    'Graphic.arc': ('Graphic.arc（蒙版资源）', 'Graphic.arc (mask assets)'),
 }
 
 
@@ -726,6 +727,12 @@ def install():
             "game_path": game_path / "Voice.arc",
             "patch_path": payload_dir / "Voice_patch.arc",
             "output_path": game_path / "Voice.arc",
+        },
+        {
+            "name": arc_label('Graphic.arc'),
+            "game_path": game_path / "Graphic.arc",
+            "patch_path": payload_dir / "Graphic_patch.arc",
+            "output_path": game_path / "Graphic.arc",
         },
     ]
     pack_src = payload_dir / "zh-CN"

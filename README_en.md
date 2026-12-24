@@ -6,7 +6,7 @@ Restores the story content that was removed from the Steam release of [*CROSS†
 
 For personal use with a legitimately purchased copy. This repository contains no game assets.
 
-> **Current version: v1.0.0** — restoration and localization are complete and fully verified.
+> **Current version: v1.0.1** — restoration and localization are complete and fully verified.
 
 > **License**: the patch itself is released under [GPL-2.0](LICENSE) , **completely free, commercial use prohibited** — see [DISCLAIMER.md](DISCLAIMER.md). Text sources and the original translation team's credits are in [CREDITS.md](CREDITS.md).
 

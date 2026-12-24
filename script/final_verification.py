@@ -21,7 +21,7 @@ from tool import (archprobe, arcbuild, layers, lng as lngmod, luac53, peres,  # 
 
 # 控制台按 UTF-8 输出（与流水线里其余脚本一致）。缺这一句时，**失败消息里任何 GBK 编不出的字符
 # 都会在 `print` 处抛 UnicodeEncodeError、把整套验收中止** —— 而失败消息恰恰是带 `−`/`⇒` 那些。
-# 2026-09-25 实测：`check_insert_counts` 第一次真的走到 `fail()` 时就这么崩了（见 doc/lessons-learned.md）。
+# 2026-09-25 实测：`check_insert_counts` 第一次真的走到 `fail()` 时就这么崩了（见 doc/lessons-learned.md「闸的通用要求」）。
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8')
 
@@ -390,7 +390,7 @@ def check_resource_classification(graphic, chip2):
     else:
         ok('Chip2.arc contains only EVCC* (%d members)' % len(chip2))
 
-    # 引擎只加载 EVCC 前缀的 CG（doc/lessons-learned.md 「Chip2 事件 CG 的前缀白名单」）；CN_ 前缀一律不得残留
+    # 引擎只加载 EVCC 前缀的 CG（doc/pna-resources.md「资源落位：为什么必须进 Chip2.arc + EVCC 前缀」）；CN_ 前缀一律不得残留
     bad_prefix = [n for n in list(graphic) + list(chip2) if n.upper().startswith('CN_')]
     if bad_prefix:
         fail('CN_-prefixed members must not exist (engine will ignore them): %s' % bad_prefix[:10])
@@ -409,6 +409,13 @@ def check_resource_classification(graphic, chip2):
         fail('Chip2.arc has non-PNG members (engine cannot decode): %s' % not_png[:10])
     else:
         ok('all %d Chip2.arc members carry the PNG signature' % len(chip2))
+    g_not_png = [n for n, v in graphic.items()
+                 if n.upper().endswith('.PNG') and not v.startswith(b'\x89PNG\r\n\x1a\n')]
+    if g_not_png:
+        fail('Graphic.arc has non-PNG .PNG members (engine cannot decode): %s' % g_not_png[:10])
+    else:
+        ok('all %d Graphic.arc .PNG members carry the PNG signature'
+           % sum(1 for n in graphic if n.upper().endswith('.PNG')))
 
 
 def check_resource_pairing(rio, graphic, chip2, chip1, voice):
@@ -694,7 +701,7 @@ def check_lua_emitter():
       * 语言包 `Script.arc` 的每个成员都能被 `load()` 解析完整（无 trailing bytes）。
 
     判据取「与原文逐字节相同」而不是「能解析」——**能解析不证明重序列化正确**
-    （见 doc/lessons-learned.md「只读解析的隐性错误假设」）。
+    （见 doc/pna-resources.md「限制与验证」）。
     """
     print('')
     print('== Lua 字节码写回（dump 往返）==')
@@ -1098,7 +1105,7 @@ def check_voice_channels(rio):
     """产物里每条 `2e` 的通道名都必须在 `resource/speaker_map.json` 的映射表里。
 
     此前验收里唯一沾语音的一项只遍历 12 个宿主、且只看录音文件在不在、**不看通道名** ——
-    本轮 358 条通道名写错正是从这个缺口漏过去的（见 doc/lessons-learned.md）。"""
+    本轮 358 条通道名写错正是从这个缺口漏过去的（见 doc/localization.md「语音与角色名」）。"""
     from tool import speaker as spk
     reg = set(spk.voice_channel().values())
     bad, n = {}, 0
@@ -1154,7 +1161,7 @@ def check_row_consumption():
     """**一行只消耗一次**：同一脚本内，被绑到同一行的每一格都必须是该行的 `span` 片段。
 
     切分 ⇒ 次数 ＝ 切分段数；分支（同一 CCS 被多个 Steam 脚本使用）⇒ 按各脚本分别计；两者可叠加。
-    例外至此为止 —— 一行被两个**非 span** 格承载，就是屏上同一句话出现两遍（见 doc/lessons-learned.md）。"""
+    例外至此为止 —— 一行被两个**非 span** 格承载，就是屏上同一句话出现两遍（见 doc/localization.md「匹配逻辑总览」）。"""
     tm = json.loads(Path('resource/text_map.json').read_text(encoding='utf-8'))['scripts']
     bad = 0
     for stem, sc in sorted(tm.items()):
@@ -1484,6 +1491,59 @@ def check_portrait_39_frames(rio):
         ok('产物端 0x39 帧号上界：%d 条全部 < 目标 PNA 层数（孤儿 0、层数未知 0）' % n39)
 
 
+def check_restored_bg_transitions(graphic):
+    """还原 stage 不得再出现一个 stage 内两次完整背景清屏。
+
+    源 WSC 的 `46 BLACK + 48 BGCC` 是同一转场的底幕准备 + 目标背景；转换器把它们合并成
+    单背景块后，`original_stage.json` 任一 stage/接缝里都不应再出现 ≥2 个 `37 *` 或
+    ≥2 个背景/事件 CG `33` 加载。同时所有 `66` 蒙版必须已在 Graphic.arc 中存在且是真 PNG。
+    """
+    print('\n== Restored stage transitions ==')
+    p = Path('resource/original_stage.json')
+    if not p.exists():
+        fail('resource/original_stage.json 不存在（先跑 build_original_stage.py）')
+        return
+    doc = json.loads(p.read_text(encoding='utf-8'))
+    bad_bg = []
+    bad_mask = []
+    n_stage = 0
+    for stem in [k for k in doc if not k.startswith('_')]:
+        for row, hexs in doc[stem].items():
+            n_stage += 1
+            ins = ws2disasm.disassemble(bytes.fromhex(hexs))
+            loads = [i for i in ins if i.opcode == 0x33
+                     and (i.fields.get('slot') or '') in ('bg01', 'ev')]
+            clears = [i for i in ins if i.opcode == 0x37
+                      and i.fields.get('name') == '*']
+            if len(loads) >= 2 or len(clears) >= 2:
+                bad_bg.append('%s row%s: bg=%s clears=%d'
+                              % (stem, row, [i.fields.get('file') for i in loads], len(clears)))
+            for i in ins:
+                if i.opcode == 0x66:
+                    fn = i.fields.get('name') or ''
+                    data = graphic.get(fn)
+                    if data is None or not data.startswith(b'\x89PNG\r\n\x1a\n'):
+                        bad_mask.append('%s row%s: %s' % (stem, row, fn))
+    for stem, rows in doc.get('_seam', {}).items():
+        for row, hexs in rows.items():
+            n_stage += 1
+            ins = ws2disasm.disassemble(bytes.fromhex(hexs))
+            loads = [i for i in ins if i.opcode == 0x33
+                     and (i.fields.get('slot') or '') in ('bg01', 'ev')]
+            clears = [i for i in ins if i.opcode == 0x37 and i.fields.get('name') == '*']
+            if len(loads) >= 2 or len(clears) >= 2:
+                bad_bg.append('seam %s row%s: bg=%s clears=%d'
+                              % (stem, row, [i.fields.get('file') for i in loads], len(clears)))
+    if bad_bg:
+        fail('还原 stage 双背景清屏 %d 处：%s' % (len(bad_bg), bad_bg[:5]))
+    else:
+        ok('还原 stage/接缝 %d 处：无同 stage 双背景清屏' % n_stage)
+    if bad_mask:
+        fail('还原 stage 引用的蒙版不可用 %d 处：%s' % (len(bad_mask), bad_mask[:5]))
+    else:
+        ok('还原 stage 引用的 66 蒙版均为 Graphic.arc 现存真 PNG')
+
+
 def main():
     check_arc_integrity()
 
@@ -1509,6 +1569,7 @@ def main():
     check_lng_pairing(rio)
     check_tails(rio)
     check_resource_classification(graphic, chip2)
+    check_restored_bg_transitions(graphic)
     check_resource_pairing(rio, graphic, chip2, chip1, voice)
     check_row_consumption()
     check_insert_counts(rio)

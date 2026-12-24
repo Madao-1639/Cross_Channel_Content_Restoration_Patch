@@ -3,7 +3,7 @@
 
 为什么需要它：语言包 DLL 的可行性全靠"资源树能被 `LoadStringW` 正常读"这一点 ——
 手工把 `.rsrc` 节搬到别的 RVA 会被 `LoadStringW` 判为非法（实测访问违例 → 设置界面文字全空，
-见 `doc/lessons-learned.md`）。所以构建期与验收期都要能**不启动游戏**就把产物拆开对账。
+见 `doc/engine-mechanics.md`「语言包 DLL 的码页 hook」）。所以构建期与验收期都要能**不启动游戏**就把产物拆开对账。
 
 提供：
   * `read_resources(path)` → `{(type, name, lang): 字节}`

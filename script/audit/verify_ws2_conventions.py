@@ -349,6 +349,35 @@ def main():
         check('39 帧号 <= 目标 PNA 记录数', n39 > 0 and not bad_39,
               '%d 条已校验%s' % (n39, '' if not bad_39 else ' | ' + '; '.join(bad_39[:3])))
 
+    # ---- 7. 转场背景合并：46 BLACK/WHITE + 48 全屏图不得展开成两个清屏块 ----
+    # 用真实语料 CCB0013 row14（原版：46 BLACK + 48 BGCC0005S + 54 EFMSK_11）做切片回归：
+    # 有蒙版资源时应为单背景块 + 66 蒙版；缺蒙版时仍为单背景块 + 65 闭合，不得双 37*。
+    if WSC_DIR.exists():
+        raw13 = (WSC_DIR / 'CCB0013.WSC').read_bytes()
+        i13 = wsc.disassemble(raw13)
+        d13 = [i for i in i13 if i.opcode in (0x41, 0x42)]
+        a, b = d13[12].offset + d13[12].size, d13[13].offset
+        out_a, _ = convert_range(raw13, 'CCB0013', ConvertOptions(
+            slice_mode=True, pool_start=0, pna_layers=load_pna_layers(),
+            available={'EFMSK_11.PNG', 'BGCC0005S.PNG'}), a, b)
+        oi_a = ws2disasm.disassemble(out_a)
+        out_m, _ = convert_range(raw13, 'CCB0013', ConvertOptions(
+            slice_mode=True, pool_start=0, pna_layers=load_pna_layers(),
+            available=set()), a, b)
+        oi_m = ws2disasm.disassemble(out_m)
+        def _bg_shape(ins):
+            return ([i.fields['file'] for i in ins if i.opcode == 0x33],
+                    sum(1 for i in ins if i.opcode == 0x37 and i.fields.get('name') == '*'),
+                    [i.fields['name'] for i in ins if i.opcode == 0x66],
+                    sum(1 for i in ins if i.opcode == 0x65))
+        bg_a, clr_a, m_a, c65_a = _bg_shape(oi_a)
+        bg_m, clr_m, m_m, c65_m = _bg_shape(oi_m)
+        ok_t = (bg_a == ['BGCC0005S.PNG'] and clr_a == 1 and m_a == ['EFMSK_11.PNG'] and c65_a == 0
+                and bg_m == ['BGCC0005S.PNG'] and clr_m == 1 and m_m == [] and c65_m == 1)
+        check('转场 46 BLACK/WHITE+48：单清屏块且蒙版归并', ok_t,
+              'with_mask=%s / missing_mask=%s' % ((bg_a, clr_a, m_a, c65_a),
+                                                  (bg_m, clr_m, m_m, c65_m)))
+
     n_bad = sum(1 for _, ok, _ in _results if not ok)
     print()
     print('%d checks passed, %d failed' % (len(_results) - n_bad, n_bad))

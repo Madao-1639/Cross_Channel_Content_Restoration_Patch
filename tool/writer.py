@@ -584,7 +584,7 @@ def src_lines(stem):
     包裹与控制符后逐字符相等）。
 
     `build_host_lng.py` 用的是 `id + 1`；它在 12 个宿主上实测正确（那些脚本的 id 恰好
-    连续），但对有跳号的脚本会错 —— 已记入 `doc/lessons-learned.md`。
+    连续），但对有跳号的脚本会错 —— 见 `doc/localization.md`「匹配逻辑总览」。
     """
     p = WSC_DIR / (stem + '.WSC')
     if not p.exists():

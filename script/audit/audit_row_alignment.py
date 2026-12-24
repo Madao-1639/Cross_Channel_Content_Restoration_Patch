@@ -167,7 +167,7 @@ def main():
             for k, name, mine, row in g[:4]:
                 print('        槽 %-4d Steam 名字框 %-14s 表行 %-5d 说话人 %s' % (k, name, row, mine))
         print('\n成因：`op=ccs` 区间假设「Steam 槽 ↔ 源行」均匀 1:1，'
-              '而 Steam 在该段整行删掉/新增了一行 —— 见 doc/lessons-learned.md')
+              '而 Steam 在该段整行删掉/新增了一行 —— 见 doc/localization.md')
         return 1
     print('✓ 未发现成片错位：表里的「源行 ↔ 槽位」与 Steam 的说话人序列一致')
     return 0

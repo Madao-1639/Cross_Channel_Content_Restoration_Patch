@@ -19,10 +19,12 @@
 - [ ] 官方 Steam 脚本定点修补（`resource/script_bugfixes.json`）逐条生效，且全库 363 个脚本 0 处 `LAYER_ORDER` 之外的非法槽名（`final_verification.check_script_bugfixes()`）
 - [ ] 视觉批次规范与图层遮挡守卫：相对 Steam 基线新增批外 `34`/`39`/`37`、异常 `64`/`65`/`66`、同批 `34 <slot>` 后对同槽发 `37 <slot>`（立绘同批自毁）、同句前同槽重复 `34`/覆写 `0xc9`（Steam 基线按 `text_map` 的 `drop` 口径同步忽略被删格边界，放行原生 4 处与删格造成的合法相邻）、产物端 `0x39` 帧号越界/孤儿/层数未知与无透明度改动的高槽不透明遮挡低槽均为 0（`final_verification.check_visual_batch_and_occlusion()`、`check_portrait_39_frames()`）
 - [ ] 立绘占位符与差量对账：全库 `33/34/35/37/39/46` 槽名全部在 `LAYER_ORDER` 且无 `sqNN`/`sdNN`/`sxN<族>`/`smNN`/`smN<族>` 残留；接缝/插入行对齐只清注入残留槽、不覆写宿主原生槽与 `0xc9` 口型动画，已在屏同族 No-Op、仅补缺失族，并满足不缺人/无注入残留两条不变式（`script_bugfix.verify_rules_on_rio()`、`final_verification.check_script_bugfixes()`）
+- [ ] 还原 stage/接缝无同 stage 双背景清屏（`46 BLACK/WHITE + 48 BGCC` 合并为单背景块；`final_verification.check_restored_bg_transitions()`）；`66` 蒙版均为 `Graphic.arc` 中现存真 PNG，且转换器合成回归通过（`verify_ws2_conventions.py`「转场 46 BLACK/WHITE+48」）
 
 ### 资源
 
 - [ ] 还原区间引用的 **CG / 背景 / 蒙版 / 立绘 / 语音**在归档里都能解析（缺失即卡死引擎）
+- [ ] 根层 `asset/Graphic.arc` 含 4 个恢复的 `EFMSK_03/09/11/21.PNG`，全部 `.PNG` 成员带真 PNG 签名；语言包层 `Graphic.arc` 仍只放 3 张汉化整屏图
 - [ ] 补入的还原 CG 一律落在 `EVCC9XXX` 段，任何归档都不含 `CN_` 前缀（引擎只加载 `EVCC` 前缀，见 [pna-resources.md](pna-resources.md)）
 - [ ] 语音为 OGG（`.soundlevel` 缺失可接受）
 

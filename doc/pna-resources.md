@@ -141,12 +141,12 @@ same_file = sha256(orig_data) == sha256(steam_data)
 本项目：
 
 - **37 个 CG 一律 `EVCC9XXX.PNG` 放进 `Chip2.arc`** —— 含 36 个 H 场景 CG + 1 个并入的原版系统图 `SGCC0020`（原版 `CCB2101.WSC` 以 `0x48`/`0x46` 引用它，按事件 CG 处理，现为 `EVCC9004.PNG`），19 个编号 `EVCC9000`–`EVCC9018`（差分共用编号）。
-- **立绘/背景本补丁无新增**：`Graphic.arc` 与 `Chip1.arc` 保持 Steam 原样。
+- **立绘/背景本补丁无新增**：`Chip1.arc` 保持 Steam 原样；`Graphic.arc` 根层仅在 Steam 原档基础上追加原版缺失的 4 个 `EFMSK_03/09/11/21.PNG` 蒙版（由 `script/build_missing_masks.py` 从原版 `Chip.arc` 的 `.MSK` 解码，其余成员逐字节保持原样）。
 
 ### 实施结果（asset/ 输出）
 
 - `asset/Chip2.arc`：236 个成员（199 + 37 个 EVCC9XXX.PNG）
-- `asset/Graphic.arc`：**不生成** —— 与 Steam 原档逐字节相同（715 个成员），安装器保留玩家原文件（与 `Chip1.arc` 同样处理）
+- `asset/Graphic.arc`：**生成根层归档**（715 个 Steam 原成员 + 4 个恢复的 `EFMSK_*.PNG` → 719 个成员）；语言包层 `asset/zh-CN/Graphic.arc` 仍只装 3 张汉化整屏图
 - Steam 原文件备份在 `backup/`：`Graphic.arc` 715 成员、`Chip1.arc` 140 成员、`Chip2.arc` 199 成员
 
 ## 核心机制：图层 ID 是纯位置量
@@ -297,16 +297,17 @@ resource/SysGraphic/<pna 名>/L<记录下标>.png
 
 * **签名扫描件不支持写回**：`SYS_GalleryBrowser.pna` 与 `Sys_Msw.pna` 的记录表未覆盖全文件（数据区尾部有机制未查明的字节，`Pna.scanned=True`）—— 重排数据区可能破坏它，`serialize` 对它们报 `PnaError`，`apply_sysgraphic` 直接拒跑（不猜）；
 * **往返回归**：`serialize(parse(blob)) == blob` 已对归档内全部 24 个规整 pna 逐字节验证（2 个扫描件验证「正确拒绝」）；
+* **往返一致只是第一道闸**：`serialize(parse(blob)) == blob` 不证明语义正确——错误字段假设可以藏在没人消费的字段里（记录表 w/h == 内嵌 PNG IHDR、贴图位置落在画布内等独立不变量才能定案，见 [engine-mechanics.md](engine-mechanics.md)「PNA 二进制布局」）；
 * **消费方**：`script/apply_sysgraphic.py`（流水线写盘的最后一步，预演/落盘两用、幂等）；`final_verification.check_sysgraphic()` 是产物级对账（替换图 == 产物图层、未替换图层与 Steam 原档逐字节相同、不变量全库成立）。
 
 方案与决策背景见 [localization.md](localization.md)「SysGraphic.arc」。
 
 ## 资源统计
 
-### Steam 版 Graphic.arc（715 个成员）
+### Graphic.arc（Steam 原档 715 个成员；补丁根层 719 个成员）
 
 - **PNA 文件**：529 个
-- **PNG 文件**：186 个
+- **PNG 文件**：Steam 原档 186 个（含 41 个 `EFMSK_*.PNG`）；补丁根层 +4 个恢复蒙版 = 190 个
 
 ### 立绘使用统计
 

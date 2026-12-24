@@ -15,6 +15,7 @@
     snapshot_assets           素材按轮快照（带时间戳的回滚点；内容未变则跳过）
     ---- 写盘 ----
     apply_graphic_overrides  汉化图替换 Graphic.arc 的整屏图（同名替换，零破坏性）
+    build_missing_masks      从原版 Chip.arc 解码缺失 EFMSK 蒙版，补入根层 Graphic.arc
     splice_restoration       把源 WSC 的删除区间就地插入 12 个宿主
     build_original_stage     插入行随行的原版画面演出 -> resource/original_stage.json
     apply_text_map           按 resource/text_map.json **一次产出结构 + lng**（含名字框、语音、演出）
@@ -148,9 +149,10 @@ def bootstrap_from_backup():
 
     其余一律来自 `backup`，且后续步骤（`splice_restoration` → `apply_text_map`）会重生成 293 个在表脚本。
     """
-    # 根目录层只铺「与语言无关」的归档；Graphic/SysGraphic 保持 Steam 原样（它们的**语言相关成员**
-    # 由 apply_graphic_overrides / apply_sysgraphic 写进语言包 `asset/zh-CN/`）。
-    for fname in ('Rio.arc', 'Chip2.arc', 'Voice.arc'):
+    # 根目录层只铺「与语言无关」的归档；Graphic 根层随后由 build_missing_masks 追加原版蒙版
+    # （其余成员保持 Steam 原样），SysGraphic 根层保持 Steam 原样；它们的**语言相关成员**
+    # 由 apply_graphic_overrides / apply_sysgraphic 写进语言包 `asset/zh-CN/`。
+    for fname in ('Rio.arc', 'Chip2.arc', 'Voice.arc', 'Graphic.arc'):
         bootstrap_backup(fname)
     run('build_script_arc.py', '--write')          # 中文 Lua 界面 -> 语言包（只发与 Steam 原版不同的成员）
     run('gen_font_codepoints.py')            # 码点清单（声明语料：text_map/上游 CCS/carried_lng/dump，不依赖任何产物）
@@ -290,6 +292,10 @@ STEPS = [
     (PHASE_PRE, snapshot_assets, (), A),
     #    ↑ 素材按轮快照（回滚点）；此刻 asset/ 还是上一轮的成品
     (PHASE_WRITE, 'apply_graphic_overrides.py', ('--write',), A),
+    (PHASE_WRITE, 'build_missing_masks.py', ('--write',), A),
+    #    ↑ 根层 `asset/Graphic.arc`：恢复语料引用、Steam 原档缺失的 `EFMSK_*.PNG` 蒙版
+    #      （WIPF → 灰度 PNG）；必须在 `splice_restoration` / `build_original_stage` 之前
+    #      （两者把 `archprobe.load_inventory()` 当「不存在就不发射」的依据）
     (PHASE_WRITE, 'splice_restoration.py', ('--write',), A),
     (PHASE_WRITE, 'splice_ccb2017_branch.py', ('--write',), A),
     #    ↑ **CCB2017 的选项分支**（本项目唯一的「新增跳转」例外，见 doc/call-chain.md

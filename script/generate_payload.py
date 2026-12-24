@@ -47,6 +47,7 @@ ARCHIVES = [
     'Rio.arc',
     'Chip2.arc',
     'Voice.arc',
+    'Graphic.arc',
 ]
 PACK_DIR = ASSET_DIR / 'zh-CN'
 PACK_OUT = PAYLOAD_DIR / 'zh-CN'

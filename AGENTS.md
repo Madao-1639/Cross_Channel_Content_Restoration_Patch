@@ -65,15 +65,15 @@
 - 更新还原目标 → 更新 `doc/restoration-targets.md`
 - 修改技术方案 → 更新 `doc/technical-solutions.md`
 - 发现引擎新机制 → 更新 `doc/engine-mechanics.md`
-- 发现新问题/解决方案 → 更新 `doc/lessons-learned.md`
+- 零散跨专题结论 → 更新 `doc/lessons-learned.md`
 - 修改验收标准 → 更新 `doc/acceptance-criteria.md`
 
 **文档写作纪律**：
 
 - **只写最新结论，不写问题历史** —— 不写事件时间、状态流转、排查过程；文档描述的是当前世界的真相（例：「待实机验证」而不是「2026-XX-XX 复核过，又出过什么结果」）。
 - **逻辑行必须整行输出** —— 每条规则/结论/列表项各占一行，禁止按固定字符数自动换行拆分。
-- **知识先归属专题文档** —— 判据、机制、规则优先沉淀到对应专题文档；`doc/lessons-learned.md` 类似问题台账（to-do），只记录：① 仍未解决/待验证的问题表现（不写动态定位点），② 零散的、不适合归入任何专题文档的结论。问题已解决且判据已归档的含义不在 lessons 中重复保留。
-- **lessons 与待办及时清理** —— 问题关闭、判据已沉淀到专题文档后，立即从 lessons 及各文档「剩余工作」段删除对应条目，保持台账只含活项。
+- **知识先归属专题文档** —— 判据、机制、规则一律沉淀到对应专题文档；`doc/lessons-learned.md` 只收**零散的、不适合归入任何专题文档的跨专题结论**。
+- **lessons 不是待办/问题台账** —— 不记未决问题、待验证项或已解决问题；未决事项归对应专题文档的「剩余工作」/「开放问题」，专题文档已形成结论的条目不在 lessons 重复保留。
 
 ### 2. 临时文件管理
 
@@ -117,6 +117,7 @@ tool/
 ├── arcbuild.py      （Arc 文件读写）
 ├── ws2.py           （WS2 脚本编解码）
 ├── ws2disasm.py     （WS2 反汇编）
+├── wipf.py          （原版 WIPF/WIP/MSK 图像 LZSS 解码，恢复缺失蒙版）
 ├── wsc.py           （原版 WSC 反汇编）
 ├── wsc2ws2.py       （WSC→WS2 转换，含切片模式）
 ├── portrait_map.py  （立绘精确槽位/可见性：原版状态机 + WS2 具名层占位符解析）
@@ -137,6 +138,7 @@ tool/
 脚本通过 `from tool import arcbuild, ws2` 等方式导入，所有脚本使用相对于项目根的路径。从项目根执行：
 ```bash
 python script/build_patch.py            # 按方案产出 asset/（完整文件）
+python script/build_missing_masks.py --write  # 从原版 Chip.arc 恢复缺失 EFMSK 蒙版到根层 Graphic.arc
 python script/generate_payload.py       # 生成增量补丁到 payload/（含回读校验）
 python script/final_verification.py     # 全量验收
 python script/apply_sysgraphic.py       # SysGraphic UI 图层汉化（预演/落盘两用）
@@ -264,7 +266,7 @@ if pattern in decoded:
 - `arcbuild.verify()` 会检测表末尾的 null padding 并拒绝
 - 若发现 padding，运行 `arcbuild.normalize_arc_padding(path)` 清理
 - 规范化后哈希稳定，安装器校验通过
-- 详见 `tool/arcbuild.py`（`verify()` / `normalize_arc_padding()`）与 [doc/lessons-learned.md](doc/lessons-learned.md)「安装包元数据必须取产物的成员顺序」
+- 详见 `tool/arcbuild.py`（`verify()` / `normalize_arc_padding()`）与 [doc/technical-solutions.md](doc/technical-solutions.md)「打包与发布」
 
 ### 6. 备份策略
 
@@ -332,7 +334,7 @@ if pattern in decoded:
 - [doc/restoration-targets.md](doc/restoration-targets.md) - 还原目标与剩余工作
 - [doc/technical-solutions.md](doc/technical-solutions.md) - 技术方案与工具链
 - [doc/engine-mechanics.md](doc/engine-mechanics.md) - 引擎机制与逆向发现
-- [doc/lessons-learned.md](doc/lessons-learned.md) - 问题记录与经验教训
+- [doc/lessons-learned.md](doc/lessons-learned.md) - 零散跨专题经验与判据
 - [doc/acceptance-criteria.md](doc/acceptance-criteria.md) - 验收标准、回归与实机测试清单
 - [doc/wsc_to_ws2_conversion.md](doc/wsc_to_ws2_conversion.md) - WSC→WS2 指令集转换规则（含切片模式）
 

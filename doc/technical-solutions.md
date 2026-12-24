@@ -1,6 +1,6 @@
 # 技术方案
 
-本文档记录 CROSS†CHANNEL 内容还原与汉化补丁的**现行**技术方案。逐项判据与踩坑记录见 [lessons-learned.md](lessons-learned.md)，格式细节见 [file-formats.md](file-formats.md)。
+本文档记录 CROSS†CHANNEL 内容还原与汉化补丁的**现行**技术方案。逐项判据见各专题文档；零散跨专题经验见 [lessons-learned.md](lessons-learned.md)，格式细节见 [file-formats.md](file-formats.md)。
 
 ## 总体形状
 
@@ -17,7 +17,7 @@ Steam 原档 (backup/)  ──┬─ 未改动  → 安装器保留玩家原文�
 | `Voice.arc` | 补入 186 条原版语音 |
 | `Fonts.arc` | 自制：思源黑体 TTF 子集经 `tool/ptf.py` 纯字面量 LZSS 封装为 M/B 两 PTF（`script/build_fonts_arc.py`） |
 | `Script.arc` | **自产**（`script/build_script_arc.py`）：拿 Steam 原版改字体槽 + 语言开关常量 |
-| `Graphic.arc` | 3 张整屏图换汉化版（`resource/graphic_overrides/`，同名替换） |
+| `Graphic.arc` | 根层补 4 个原版缺失 `EFMSK_*.PNG` 蒙版（`script/build_missing_masks.py`，从原版 `Chip.arc` 的 WIPF `.MSK` 解码）；语言包层 3 张整屏图换汉化版（`resource/graphic_overrides/`，同名替换） |
 | `SysGraphic.arc` | UI 汉化：`resource/SysGraphic/` 的图层换进同名 pna（见「系统界面」） |
 | `Chip1.arc` / `SysVoice.arc` | **不改动，不打包**（安装器保留玩家原文件） |
 
@@ -29,7 +29,7 @@ Steam 原档 (backup/)  ──┬─ 未改动  → 安装器保留玩家原文�
 
 - **事件 CG**：原版基号 → `EVCC9XXX`（按内容哈希反查，变体字母保留）→ `Chip2.arc`。引擎对 Chip2 实施 `EVCC` 前缀白名单，`CN_` 前缀会被静默忽略。
 - **立绘**：`TC{角色}0{nnn}{变体}` → `TC{角色}1{nnn}{变体}`（两版被重编过）。
-- **背景 / 蒙版 / 语音**：原名（Steam 侧未重编）。
+- **背景 / 蒙版 / 语音**：原名（Steam 侧未重编）；缺失的 `EFMSK_03/09/11/21` 从原版 `Chip.arc` 的 `.MSK` 解码补入根层 `Graphic.arc`。
 - 实现：`tool/rename_map.py` —— 规则解不掉的条目**单独列出，不许静默跳过**。
 
 完整规则与决策流程见 [pna-resources.md](pna-resources.md)。
@@ -87,10 +87,10 @@ AdvHD ≥1.9 有官方**语言包**机制：游戏目录下以 locale 命名的�
 
 | 层 | 位置 | 内容 | 体积 |
 |---|---|---|---|
-| **根目录层** | `asset/*.arc` | 与语言无关的加工资产：`Rio.arc`（ws2，**不含 `.lng`/`NameTable`**）、`Chip2.arc`（+37 张还原 CG）、`Voice.arc`（+2525 条补入语音） | ~867 MB |
+| **根目录层** | `asset/*.arc` | 与语言无关的加工资产：`Rio.arc`（ws2，**不含 `.lng`/`NameTable`**）、`Chip2.arc`（+37 张还原 CG）、`Voice.arc`（+2525 条补入语音）、`Graphic.arc`（+4 个缺失 `EFMSK_*.PNG` 蒙版，其余成员保持 Steam 原样） | ~1.1 GB |
 | **语言包层** | `asset/zh-CN/*.arc` | 只放中文相关：`Rio.arc`（328 lng + NameTable + **承载 UTF-8 字幕的 ws2 副本**）、`SysGraphic.arc`（4 个汉化 pna）、`Fonts.arc`（2 PTF）、`Script.arc`（2）、`Graphic.arc`（3 图）、**`AdvHDLang.dll`（自制：位置门 hook + 原件资源）** | ~15 MB |
 
-* **切分由写盘器直接产出**（不是后置切分脚本）：`apply_text_map` 把 ws2 写根层、lng 写包层；`build_nametable` 键取自根层 ws2、表写包层；`apply_sysgraphic` / `apply_graphic_overrides` 以 Steam 原档为基线、只把改过的成员写包层；`build_fonts_arc` 直接产 `asset/zh-CN/Fonts.arc`。机制封装在 `tool/layers.py`（`base_arc` / `pack_arc` / `read_layer` / `write_layer` / `effective`）。* **包层成员集合由"独占所有者"重算**（每次按最终内容 vs Steam 原档，幂等、无残留，不需要事后收敛）：`apply_text_map` 独占 `zh-CN/Rio.arc`（表外 carried lng + 本次生成的 lng）、`build_nametable` 并入 `NameTable.txt`、`apply_sysgraphic` 独占 `zh-CN/SysGraphic.arc`、`apply_graphic_overrides` 独占 `zh-CN/Graphic.arc`、`build_fonts_arc` 独占 `zh-CN/Fonts.arc`、`build_script_arc` 独占 `zh-CN/Script.arc`、`apply_caption_utf8` 独占 `zh-CN/Rio.arc` 的 **ws2 字幕副本**（`0x8f`/`0x90` 走不了 lng）、`build_lang_dll` 独占 `zh-CN/AdvHDLang.dll`（`MultiByteToWideChar` 位置门 hook + **设置界面 2052 中文串表**，译文来源 `resource/AdvHDLang_zh.json`；见 [engine-mechanics.md](engine-mechanics.md)「启动设置对话框」）。其中 `Script.arc` **只发差异成员**（2 个）：官方 IMHHW 的 `zh-CN/Script.arc` 只有 1 个成员（302 字节）即生效 ⇒ "按成员覆盖"成立。* **语言包字体自洽**（名字/成员名/字符集三者对齐 `g_fonts2` 槽）：见 [localization.md](localization.md)「语言包字体自洽」。* **默认语言由安装器判定**（`tool/language_detect.py`）：Steam 客户端语言（`HKCU\Software\Valve\Steam\Language`）或 Windows 界面语言（`GetUserDefaultLocaleNameW`）**任一为中文**（`schinese`/`tchinese`/`zh*`）⇒ 写 `zh-CN`，否则**显式写空串**——引擎在"值不存在"时会无视语言环境直接启用唯一的语言包，所以英文必须写空串而不是不写（见 [engine-mechanics.md](engine-mechanics.md)「语言包」）。**不看** `appmanifest_812560.acf` 的 `UserConfig.language`：Steam 版本作只声明英文，Steam 对任何环境都给它写 `english`（本机实测：客户端 `schinese` + 系统 `zh-CN`，appmanifest 仍是 `english`）。已有非空值 ⇒ 保留玩家选择；`--lang=zh-CN|en` 强制覆盖；非交互（EOF）用判定值。**仅 Windows**（`IS_WINDOWS` 守卫）：非 Windows 平台跳过，语言由游戏设置界面决定。* **验收**：`final_verification.load_arc('asset/<归档>')` 自动按两层合并（`layers.effective`），既有检查照常跑；另有 `check_layer_split()`（成员归属）、`check_lang_dll_strings()`（设置界面串表 = `resource/AdvHDLang_zh.json` 且 `LoadStringW` 实测可读）与 `check_font_names()`（字体自洽）。* **发布**：`generate_payload.py` 对根层三档按成员增量、把 `asset/zh-CN/` 整份复制到 `payload/zh-CN/` 并写 `PACK_MANIFEST.json`；`tool/install.py` 只把增量打在 `Rio/Chip2/Voice` 上，另把 `payload/zh-CN/` 铺到 `<游戏目录>/zh-CN/`（逐文件哈希校验）。卸载＝删 `zh-CN/` + Steam 校验还原根目录归档。**安装器的界面语言是第一步就问的**（`choose_ui_language()`，默认值取自 `tool/language_detect.py`；`--ui-lang=zh|en` 可跳过询问），选定后全流程**只输出这一种语言**（`tr(zh, en)` / `say(zh, en)` / `ask(zh, en)`），只有那一屏是中英并排。**阶段之间清屏 + 分隔线**（`stage(zh, en)`：清屏 → `=`×60 → 标题 → `=`×60 → 空行；非终端/重定向时不清屏、只补一个空行，保证日志仍可读）；结束时用 `banner()`（不清屏，保留校验结果）。阶段依次是：选目录 → 确认要改的文件 → 安装中 → 默认语言 → 校验 → 完成。**打包形态的两个硬约束**：① `tool/language_detect.py` 是 `--add-data` 带的**数据文件**，PyInstaller 不分析它的导入，所以 `ctypes` 必须在 `install.py` 顶层导入（否则单文件 exe 里报 `No module named 'ctypes'`，默认语言判定会静默退化成只看 Steam 语言）；② `--hidden-import ctypes` 一并写进 `script/pack.sh` 兜底。**英文形态（不选语言包时）**：完整素材 + Steam 英文正文 + 我们插入的还原行显示**日文**（那是源 WSC 原文，`lng` 提供中文）；UI/字体为原版。将来做英化包只需补 `.lng`。
+* **切分由写盘器直接产出**（不是后置切分脚本）：`apply_text_map` 把 ws2 写根层、lng 写包层；`build_nametable` 键取自根层 ws2、表写包层；`apply_sysgraphic` / `apply_graphic_overrides` 以 Steam 原档为基线、只把改过的成员写包层；`build_fonts_arc` 直接产 `asset/zh-CN/Fonts.arc`。机制封装在 `tool/layers.py`（`base_arc` / `pack_arc` / `read_layer` / `write_layer` / `effective`）。* **包层成员集合由"独占所有者"重算**（每次按最终内容 vs Steam 原档，幂等、无残留，不需要事后收敛）：`apply_text_map` 独占 `zh-CN/Rio.arc`（表外 carried lng + 本次生成的 lng）、`build_nametable` 并入 `NameTable.txt`、`apply_sysgraphic` 独占 `zh-CN/SysGraphic.arc`、`apply_graphic_overrides` 独占 `zh-CN/Graphic.arc`、`build_fonts_arc` 独占 `zh-CN/Fonts.arc`、`build_script_arc` 独占 `zh-CN/Script.arc`、`build_missing_masks` 独占根层 `asset/Graphic.arc`（Steam 原档 + 缺失蒙版）、`apply_caption_utf8` 独占 `zh-CN/Rio.arc` 的 **ws2 字幕副本**（`0x8f`/`0x90` 走不了 lng）、`build_lang_dll` 独占 `zh-CN/AdvHDLang.dll`（`MultiByteToWideChar` 位置门 hook + **设置界面 2052 中文串表**，译文来源 `resource/AdvHDLang_zh.json`；见 [engine-mechanics.md](engine-mechanics.md)「启动设置对话框」）。其中 `Script.arc` **只发差异成员**（2 个）：官方 IMHHW 的 `zh-CN/Script.arc` 只有 1 个成员（302 字节）即生效 ⇒ "按成员覆盖"成立。* **语言包字体自洽**（名字/成员名/字符集三者对齐 `g_fonts2` 槽）：见 [localization.md](localization.md)「语言包字体自洽」。* **默认语言由安装器判定**（`tool/language_detect.py`）：Steam 客户端语言（`HKCU\Software\Valve\Steam\Language`）或 Windows 界面语言（`GetUserDefaultLocaleNameW`）**任一为中文**（`schinese`/`tchinese`/`zh*`）⇒ 写 `zh-CN`，否则**显式写空串**——引擎在"值不存在"时会无视语言环境直接启用唯一的语言包，所以英文必须写空串而不是不写（见 [engine-mechanics.md](engine-mechanics.md)「语言包」）。**不看** `appmanifest_812560.acf` 的 `UserConfig.language`：Steam 版本作只声明英文，Steam 对任何环境都给它写 `english`（本机实测：客户端 `schinese` + 系统 `zh-CN`，appmanifest 仍是 `english`）。已有非空值 ⇒ 保留玩家选择；`--lang=zh-CN|en` 强制覆盖；非交互（EOF）用判定值。**仅 Windows**（`IS_WINDOWS` 守卫）：非 Windows 平台跳过，语言由游戏设置界面决定。* **验收**：`final_verification.load_arc('asset/<归档>')` 自动按两层合并（`layers.effective`），既有检查照常跑；另有 `check_layer_split()`（成员归属）、`check_lang_dll_strings()`（设置界面串表 = `resource/AdvHDLang_zh.json` 且 `LoadStringW` 实测可读）与 `check_font_names()`（字体自洽）。* **发布**：`generate_payload.py` 对根层四档按成员增量、把 `asset/zh-CN/` 整份复制到 `payload/zh-CN/` 并写 `PACK_MANIFEST.json`；`tool/install.py` 只把增量打在 `Rio/Chip2/Voice/Graphic` 上，另把 `payload/zh-CN/` 铺到 `<游戏目录>/zh-CN/`（逐文件哈希校验）。卸载＝删 `zh-CN/` + Steam 校验还原根目录归档。**安装器的界面语言是第一步就问的**（`choose_ui_language()`，默认值取自 `tool/language_detect.py`；`--ui-lang=zh|en` 可跳过询问），选定后全流程**只输出这一种语言**（`tr(zh, en)` / `say(zh, en)` / `ask(zh, en)`），只有那一屏是中英并排。**阶段之间清屏 + 分隔线**（`stage(zh, en)`：清屏 → `=`×60 → 标题 → `=`×60 → 空行；非终端/重定向时不清屏、只补一个空行，保证日志仍可读）；结束时用 `banner()`（不清屏，保留校验结果）。阶段依次是：选目录 → 确认要改的文件 → 安装中 → 默认语言 → 校验 → 完成。**打包形态的两个硬约束**：① `tool/language_detect.py` 是 `--add-data` 带的**数据文件**，PyInstaller 不分析它的导入，所以 `ctypes` 必须在 `install.py` 顶层导入（否则单文件 exe 里报 `No module named 'ctypes'`，默认语言判定会静默退化成只看 Steam 语言）；② `--hidden-import ctypes` 一并写进 `script/pack.sh` 兜底。**英文形态（不选语言包时）**：完整素材 + Steam 英文正文 + 我们插入的还原行显示**日文**（那是源 WSC 原文，`lng` 提供中文）；UI/字体为原版。将来做英化包只需补 `.lng`。
 
 ## 工具链
 
@@ -106,6 +106,7 @@ AdvHD ≥1.9 有官方**语言包**机制：游戏目录下以 locale 命名的�
 | 967 条 `.soundlevel` 侧车（补入录音的包络） | `resource/carried_soundlevel.json`（`backup` 只带自己那 15,144 条的包络；这 967 条不在任何 Steam 原档里，不显式带过即静默丢失） |
 | 补入的原版录音 | 原版游戏的老式归档 `Voice.arc`（并统一重采样 48000） |
 | 37 张还原 CG | `build_restored_cgs.py`：原版 `Chip.arc` 的 `EVCC####.PNG` 放大到 1280×960（只需目标一致，不必字节级） |
+| 4 个缺失 `EFMSK_*.PNG` 蒙版 | `build_missing_masks.py`：原版 `Chip.arc` 的 `.MSK`（WIPF/LZSS）解码并放大到 1280×720，追加进根层 `Graphic.arc` |
 
 其余全部由后续步骤从 `resource/text_map.json` + 源 WSC（`resource/corpus/wsc`）生成。**验收**：从 `backup` 起底**跑两次**全链，五份归档**逐字节一致**（`final_verification` 全过）。**`build_patch.py` 不复位素材**，而 `apply_text_map.py` **不幂等**（按表在**输入**上再插一遍，在已建成的产物上跑会把插入再算一遍）。所以「**复跑 0 处改动**」＝先回到**复位点**再复跑：`check_reset_state.py` 在**任何写盘之前**拦下"已建成"的输入（判据：有插入/删格的**在表非宿主**脚本，格数 `== n_final` ⇒ 是建成态；宿主由 `splice` 产生、串接前本就是 Steam 格数，不参与判定）。**复位 = 跑一次 `--bootstrap`**（从 `backup` 起底、全链重建；最省事也最可靠，且自带验收）。
 它跑完会把"串接前态"写成 `asset/Rio.arc.before_inline_splice` —— `splice` 每轮按**内容**刷新它，那是给**后续非 bootstrap 的复跑**用的复位点（它不存在时，用 `--bootstrap` 重建一次即可）。**并发保护（`.build.lock`）**：每个实例都会**复位并重写 `asset/`**，两个同时跑必然互相写坏（实测：一边把 `Rio` 拉回串接前、另一边刚复位 `Chip2` 而 CG 未补回 ⇒ 假报"CG 改名目标缺失"）。`build_patch.py` 起手取锁（记 `pid` + 时间，`atexit` 释放；**`--check` 也取** —— 它只读 `asset/`，并发写会让它读到瞬时态、报假缺陷）。同锁的进程**仍活 ⇒ 拒跑**；**进程已死 ⇒ 判陈旧、警告后接管**。
@@ -129,6 +130,7 @@ AdvHD ≥1.9 有官方**语言包**机制：游戏目录下以 locale 命名的�
 |---|---|
 | `tool/wsc.py` | 原版 WSC 反汇编（324/324 文件 100% 覆盖） |
 | `tool/ws2disasm.py` | WS2 反汇编（363 个原生脚本 100% 覆盖） |
+| `tool/wipf.py` | 原版 WIPF 图像（`.WIP`/`.MSK`/`.MOS`，LZSS）只读解码，用于恢复缺失蒙版 |
 | `tool/wsc2ws2.py` | WSC→WS2 逐指令转换（含 `convert_range` 切片模式；立绘槽发占位符，`portrait_entry_bytes()` 为转换器与写盘器共用的立绘块信源，见 `portrait_map.py`） |
 | `tool/portrait_map.py` | 原版立绘位号状态机（统一 `step_wsc_state`，`0x46` 清可见性保缓存）+ WS2 具名层占位符解析（单一 `layers` 状态表、`resolve_slice_tokens` 等长解析、`resolve_stage_stream(frozen_fams)` 整实体/空批剔除、`clone()` 分支快照） |
 | `tool/lng.py` | lng 编解码 + CCS 解析（`parse_ccs` / `parse_ccs_both`）+ **文本体例规则**（`fix_tail` / `normalize_zh`）+ 去说话人包裹 |
@@ -144,7 +146,7 @@ AdvHD ≥1.9 有官方**语言包**机制：游戏目录下以 locale 命名的�
 
 ### 流程脚本（`script/`）—— 按角色分
 
-**入口**：`build_patch.py`（流水线总控；`--bootstrap` 从 `backup/` 起底）、`generate_payload.py`（增量包）、`pack.sh`（PyInstaller 打包安装器）。**流水线步骤**（顺序与阶段划分见 `build_patch.py` 的文档头）：写盘之前：`verify_text_map_structure` · `check_reset_state`；写盘：`apply_graphic_overrides` · `splice_restoration` · `splice_ccb2017_branch` · `build_original_stage` · `apply_text_map` · `apply_script_bugfixes` · `import_missing_voices` · `audit_choices` · `build_script_arc` · `apply_caption_utf8` · `build_lang_dll` · `build_nametable` · `apply_sysgraphic`；写盘之后：`verify_text_map` · `audit/audit_row_alignment` · `audit/audit_cg_unlock` · `final_verification`。**引导步**（仅 `--bootstrap`）：`build_cg_map` · `build_restored_cgs` · `renumber_evcc9xxx`。**独立核对工具**（不进流水线）：`renumber_evcc9xxx.py`（`EVCC9XXX` 编号对照，`--check`）。**目录分组**（`script/` 根只放入口与流水线步骤）：
+**入口**：`build_patch.py`（流水线总控；`--bootstrap` 从 `backup/` 起底）、`generate_payload.py`（增量包）、`pack.sh`（PyInstaller 打包安装器）。**流水线步骤**（顺序与阶段划分见 `build_patch.py` 的文档头）：写盘之前：`verify_text_map_structure` · `check_reset_state`；写盘：`apply_graphic_overrides` · `build_missing_masks` · `splice_restoration` · `splice_ccb2017_branch` · `build_original_stage` · `apply_text_map` · `apply_script_bugfixes` · `import_missing_voices` · `audit_choices` · `build_script_arc` · `apply_caption_utf8` · `build_lang_dll` · `build_nametable` · `apply_sysgraphic`；写盘之后：`verify_text_map` · `audit/audit_row_alignment` · `audit/audit_cg_unlock` · `final_verification`。**引导步**（仅 `--bootstrap`）：`build_cg_map` · `build_restored_cgs` · `renumber_evcc9xxx`。**独立核对工具**（不进流水线）：`renumber_evcc9xxx.py`（`EVCC9XXX` 编号对照，`--check`）。**目录分组**（`script/` 根只放入口与流水线步骤）：
 
 - `script/internalize/` —— 把**外部来源的数据搬进仓库**，各跑一次；跑完构建不再需要外部目录：`extract_carried_lng` · `extract_carried_soundlevel`
 - `script/gen/` —— **手工生成 `resource/` 的输入表**（产出的就是流水线输入）：`build_original_audio` · `build_voice_plan`

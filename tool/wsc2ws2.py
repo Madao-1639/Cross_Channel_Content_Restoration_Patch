@@ -471,6 +471,21 @@ class _Emitter:
             self.raw(b'\x16\x01\x00')
             self.textbox_open = True
 
+    def _next_is_full_image(self, i):
+        """`0x46` 后紧跟一个非立绘 `0x48` 全屏图？
+
+        原版大多数场景转场写作 `46 BLACK/WHITE`（底层/黑幕准备）+ `48 05 BGCC...`（目标背景）
+        + 可选 `54 EFMSK` 蒙版。两者是同一转场的准备 + 落图，不能各自展开成独立背景块，
+        否则每次换景都会先清成 BLACK 再清成目标背景（双清屏）。这里只把紧邻的
+        `46 BLACK/WHITE` 合并为下一张全屏图的准备动作；单独出现的 `46 BLACK/WHITE`
+        （如 START/EVEXEC 的黑白屏）仍按普通图像块发射。
+        """
+        if i + 1 >= len(self.instrs):
+            return False
+        nxt = self.instrs[i + 1]
+        return (nxt.opcode == 0x48
+                and not PORTRAIT_RE.match(nxt.fields.get('name') or ''))
+
     def emit_image_block(self, name, fade):
         """0x46 与 0x48-05 -> 背景/CG 块（EVCC* 走 ev 槽，其余走 bg01 槽；延迟闭合 64...65）。"""
         fname = self.rename(name) + '.PNG'
@@ -728,6 +743,12 @@ class _Emitter:
                 if name == 'CG_BACK':
                     self.count(None, op)
                     self.warn('0x46 CG_BACK (恢复上一张CG) 无 WS2 等价指令，已跳过')
+                elif name in ('BLACK', 'WHITE') and self._next_is_full_image(i):
+                    # 同一转场的黑/白底准备：交给紧随的 48 全屏图片块一次性清屏并落图。
+                    # 仍记入 report['images'] 供忠实性审计计数（图像名集合不变），但不发射独立块。
+                    fname = self.rename(name) + '.PNG'
+                    self.report['images'].append(('bg', name, fname))
+                    self.count('bg_backdrop_coalesced')
                 else:
                     self.emit_image_block(name, self.take_fade())
             elif op == 0xa1:
