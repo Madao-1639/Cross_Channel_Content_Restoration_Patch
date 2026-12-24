@@ -1,6 +1,6 @@
 {
   "Rio.arc": {
-    "checksum": "57145d5d33a97ff3a65085d08a59faa5a51f1a19d5ca4c6ecb758c268c465c59",
+    "checksum": "9e62ffafa5d920a447a3aef409a9cfa44a5ea8d67eec2e76206e7040a980dce2",
     "members": [
       {
         "name": "AN_001.ws2",
@@ -932,7 +932,7 @@
       },
       {
         "name": "CCC4014_en.ws2",
-        "type": "modified"
+        "type": "keep"
       },
       {
         "name": "CCC4015_en.ws2",
@@ -988,7 +988,7 @@
       },
       {
         "name": "CCD0002_en.ws2",
-        "type": "modified"
+        "type": "keep"
       },
       {
         "name": "CCD0003_en.ws2",
@@ -1076,7 +1076,7 @@
       },
       {
         "name": "CCD0016B_en.ws2",
-        "type": "modified"
+        "type": "keep"
       },
       {
         "name": "CCD0017_en.ws2",
@@ -1184,7 +1184,7 @@
       },
       {
         "name": "CCD3003C_en.ws2",
-        "type": "modified"
+        "type": "keep"
       },
       {
         "name": "CCD3003D_en.ws2",

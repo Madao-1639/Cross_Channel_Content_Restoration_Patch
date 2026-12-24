@@ -52,7 +52,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from tool import archprobe, arcbuild, rename_map as RN, ws2, ws2disasm, wsc, writer  # noqa: E402
+from tool import archprobe, arcbuild, portrait_map as PM, rename_map as RN, ws2, ws2disasm, wsc, writer  # noqa: E402
 from tool.wsc2ws2 import ConvertOptions, convert_range                                 # noqa: E402
 
 if hasattr(sys.stdout, 'buffer'):
@@ -183,9 +183,21 @@ def main():
     end = wdl[SRC_HI + 1].offset
     opts = ConvertOptions(slice_mode=True, pool_start=0, rename_map=RN.build()[0],
                           available=archprobe.load_inventory(),
-                          pna_layers=archprobe.load_pna_layers())
+                          pna_layers=archprobe.load_pna_layers(),
+                          slot_context=win,
+                          symbolic_clear_style='bit')
     island, rep = convert_range((WSC_DIR / (STEAM_STEM + '.WSC')).read_bytes(),
                                 STEAM_STEM, opts, start_offset=start, end_offset=end)
+    _pst = PM.PortraitResolverState(
+        bound=PM.host_bound_from_plain(plain[:off]),
+        srcfam=PM.slot_families_before(win, start))
+    _resolved = PM.resolve_slice_tokens(island, _pst)
+    if len(_resolved) != len(island):
+        raise SystemExit('孤岛切片占位符解析改变长度 %d -> %d（会破坏切片内绝对偏移）'
+                         % (len(island), len(_resolved)))
+    if _pst.warnings:
+        raise SystemExit('孤岛切片占位符解析告警：%s' % (_pst.warnings[:5],))
+    island = _resolved
     if rep['exit'] is not None:
         raise SystemExit('孤岛切片不应产生出口')
     if rep['dialogues'] != SRC_HI - SRC_LO + 1:

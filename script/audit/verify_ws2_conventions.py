@@ -25,7 +25,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 from tool import arcbuild, ws2, ws2disasm, wsc                      # noqa: E402
-from tool.wsc2ws2 import hide_slots as HS, convert_range, VOICE_TAIL, SE_TAIL, ConvertOptions, convert  # noqa: E402
+from tool import portrait_map as PM  # noqa: E402
+from tool.wsc2ws2 import convert_range, VOICE_TAIL, SE_TAIL, ConvertOptions, convert  # noqa: E402
 
 if hasattr(sys.stdout, 'buffer'):
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
@@ -203,9 +204,10 @@ def main():
         pna_layers = load_pna_layers()
         opts = ConvertOptions(pna_layers=pna_layers)
         conv_bad = []
-        # 立绘隐藏映射（49 b=0 -> 37）逐项计数：clear_sprite 已映射 /
-        # hide_nonportrait 位号从不与立绘配对（合法跳过）/ hide_unmapped 映射失效（必须 0）
-        hide_stat = {'clear_sprite': 0, 'hide_nonportrait': 0, 'hide_nobind': 0}
+        # 立绘隐藏/显示精确状态机计数：clear_sprite 有效隐藏→37 / hide_noop 原版状态无变化 /
+        # portrait_load_cancelled 原版装入即隐藏被取消 / show_sprite 隐藏后重新显示→完整块
+        hide_stat = {'clear_sprite': 0, 'hide_noop': 0,
+                     'portrait_load_cancelled': 0, 'show_sprite': 0}
         src_hides = 0          # 源语料里 49 b=0 的总数（不变量用）
         slice_bad = []         # 切片模式是否丢掉「绑定在切片外」的隐藏
         n_slice = slice_expect = slice_skip = 0
@@ -215,6 +217,7 @@ def main():
         pos46 = collections.Counter()  # 发射出的站位 x 分布
         n_choice_ok = n_choice = 0
         n39 = 0                      # 做了层数校验的 39 条数
+        bad_39 = []                  # 39 帧号越位/无法校验
         n_id_ok = 0
         n_files = 0
         for p in sorted(glob.glob(str(WSC_DIR / '*.WSC'))):
@@ -223,6 +226,10 @@ def main():
             winstr = wsc.disassemble(raw)
             try:
                 out, _rep = convert(raw, stem, opts)
+                for _w in _rep.get('warnings', []):
+                    if ('portrait placeholder' in _w or 'symbolic clear' in _w
+                            or 'portrait slots full' in _w):
+                        conv_bad.append('%s: %s' % (stem, _w))
                 for _k in hide_stat:            # 计数在 report['emitted'] 下（嵌套）
                     hide_stat[_k] += _rep.get('emitted', {}).get(_k, 0)
                 src_hides += sum(1 for i in winstr
@@ -230,10 +237,10 @@ def main():
                 # 切片模式回归：把该脚本中段切一段转换（slot_context=整脚本），
                 # 期望「已清」数 == 整脚本映射里落在该段内的隐藏数 —— 绑定在段外时
                 # 若丢上下文就会少发 37（这正是本项目实测踩过的坑）
-                _hs = HS(winstr)
+                _clears = PM.effective_clear_actions(winstr)
                 if len(winstr) > 40:
                     _a, _b = winstr[10].offset, winstr[len(winstr) - 5].offset
-                    _exp = sum(1 for o in _hs if _a <= o < _b)
+                    _exp = sum(1 for o in _clears if _a <= o < _b)
                     try:
                         _o2, _r2 = convert_range(raw, stem, ConvertOptions(slice_mode=True, slot_context=winstr, pool_start=0), _a, _b)
                         _got = _r2.get('emitted', {}).get('clear_sprite', 0)
@@ -251,7 +258,7 @@ def main():
             n_files += 1
             # 产物级判据：整脚本转换后，输出里的 37 条数必须 >= 整脚本映射的「应清」数
             # （转换器内部是多遍发射，report 的计数会重复计，不能当精确不变量）
-            _exp_all = len(HS(winstr))
+            _exp_all = len(PM.effective_clear_actions(winstr))
             _got_all = sum(1 for i in oins if i.opcode == 0x37)
             n_clear_exp += _exp_all
             n_clear_got += _got_all
@@ -300,6 +307,9 @@ def main():
                         blk_bad.append('%s@%x: %s' % (stem, i.offset,
                                                       [hex(j.opcode) for j in nxt]))
                         continue
+                    if nxt[1].fields.get('name') != 'LAYER_ORDER':
+                        blk_bad.append('%s@%x: 04 name %r != LAYER_ORDER'
+                                       % (stem, i.offset, nxt[1].fields.get('name')))
                     r1, r2 = nxt[2], nxt[3]
                     if r1.fields['cfg'] != (6, 0, 240):
                         blk_bad.append('%s@%x: reset cfg %s' % (stem, i.offset, r1.fields['cfg']))
@@ -315,8 +325,8 @@ def main():
                     if L is not None:
                         n39 += 1
                         if max(ids) >= L:
-                            blk_bad.append('%s@%x: PNA %s 层数 %d 却请求帧号 %s'
-                                           % (stem, i.offset, i.fields.get('file'), L, ids))
+                            bad_39.append('%s@%x: PNA %s 层数 %d 却请求帧号 %s'
+                                          % (stem, i.offset, i.fields.get('file'), L, ids))
         check('转换 324 个 WSC：文本/id/槽名/15 连跑', not conv_bad,
               '%d 文件, 对话 id+文本一致 %d, 选项表 %d/%d%s'
               % (n_files, n_id_ok, n_choice_ok, n_choice,
@@ -336,7 +346,8 @@ def main():
               '%d 个块, x 分布 %s%s'
               % (sum(pos46.values()), dict(sorted(pos46.items())),
                  '' if not blk_bad else ' | ' + '; '.join(blk_bad[:3])))
-        check('39 帧号 <= 目标 PNA 记录数', n39 > 0, '%d 条已校验' % n39)
+        check('39 帧号 <= 目标 PNA 记录数', n39 > 0 and not bad_39,
+              '%d 条已校验%s' % (n39, '' if not bad_39 else ' | ' + '; '.join(bad_39[:3])))
 
     n_bad = sum(1 for _, ok, _ in _results if not ok)
     print()

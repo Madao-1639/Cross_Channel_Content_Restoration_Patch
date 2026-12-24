@@ -17,7 +17,8 @@
 - [ ] **三分区判据**（`splice_restoration.py` 的 `_keep_groups()`）：A 被覆盖区间的 Steam 解锁**提前**到删格前的存活格前缀（合规移动，不随显示走）；B 同名替换仍只搬 Steam 的 A/B；C 原版独有解锁一律抛弃（`EVCC9XXX` 不带解锁）（形状见 [call-chain.md](call-chain.md)「解锁指令的保留」，编号体系见 [file-formats.md](file-formats.md)「CG 解锁的旗标域」）
 - [ ] ws2 末尾 8 字节 == `(0x14 条数, 0f 条目数)` —— `MessageFlag.dat` 位图容量的来源，写错会实机崩溃（见 [engine-mechanics.md](engine-mechanics.md)「MessageFlag.dat」）
 - [ ] 官方 Steam 脚本定点修补（`resource/script_bugfixes.json`）逐条生效，且全库 363 个脚本 0 处 `LAYER_ORDER` 之外的非法槽名（`final_verification.check_script_bugfixes()`）
-- [ ] 视觉批次规范与图层遮挡守卫：相对 Steam 基线新增批外 `34`/`39`/`37`、异常 `64`/`65`/`66` 与无透明度改动的高槽不透明遮挡低槽均为 0（`final_verification.check_visual_batch_and_occlusion()`）
+- [ ] 视觉批次规范与图层遮挡守卫：相对 Steam 基线新增批外 `34`/`39`/`37`、异常 `64`/`65`/`66`、同批 `34 <slot>` 后对同槽发 `37 <slot>`（立绘同批自毁）、同句前同槽重复 `34`/覆写 `0xc9`（Steam 基线按 `text_map` 的 `drop` 口径同步忽略被删格边界，放行原生 4 处与删格造成的合法相邻）、产物端 `0x39` 帧号越界/孤儿/层数未知与无透明度改动的高槽不透明遮挡低槽均为 0（`final_verification.check_visual_batch_and_occlusion()`、`check_portrait_39_frames()`）
+- [ ] 立绘占位符与差量对账：全库 `33/34/35/37/39/46` 槽名全部在 `LAYER_ORDER` 且无 `sqNN`/`sdNN`/`sxN<族>`/`smNN`/`smN<族>` 残留；接缝/插入行对齐只清注入残留槽、不覆写宿主原生槽与 `0xc9` 口型动画，已在屏同族 No-Op、仅补缺失族，并满足不缺人/无注入残留两条不变式（`script_bugfix.verify_rules_on_rio()`、`final_verification.check_script_bugfixes()`）
 
 ### 资源
 

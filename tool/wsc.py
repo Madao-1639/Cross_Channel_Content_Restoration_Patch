@@ -460,12 +460,16 @@ def _op_ab(data, pos, op_offset):
     return 2, data[pos:pos + 1], {'a': data[pos]}
 
 def _op_a1(data, pos, op_offset):
+    """`0xa1` 设置立绘槽位置（handler `sub_40C3EA`：`slot u8@0 · x u16@1 · y u16@3 · flags u8@5`）。"""
     if pos + 7 > len(data):
         raise UnknownInstruction(op_offset, 0xa1, 'truncated')
     a = data[pos]
     b = struct.unpack_from('<H', data, pos + 1)[0]
+    y = struct.unpack_from('<H', data, pos + 3)[0]
+    flags = data[pos + 5]
     c = struct.unpack_from('<I', data, pos + 3)[0]
-    return 8, data[pos:pos + 7], {'a': a, 'b': b, 'c': c}
+    return 8, data[pos:pos + 7], {
+        'a': a, 'b': b, 'c': c, 'x': b, 'y': y, 'flags': flags}
 
 
 def _op_61(data, pos, op_offset):

@@ -15,6 +15,7 @@ import re
 import struct
 
 from tool import speaker
+from tool import portrait_map as PM
 from tool.wsc import disassemble
 
 # `0x48` 的形态判据：名字属于立绘族（Steam 侧是 `.PNA`）才发立绘块，其余一律发图像块。
@@ -79,11 +80,8 @@ PORTRAIT_46_RESET = (b'\x06\x00\xf0'
 #   * **位置由 `46 MoveBackground <通道名> <u8×3> <f32 x> <f32 y> …` 给出**（原点=屏幕中心，
 #     单位像素，立绘 `y` 恒 `-40`）。实测三人同框：`st03=-180 / st05=+400 / st07=-399`。
 #     站位词表 `{0, ±275, ±400}`；多人组合 `(-275,+275)`=左|右、`(-399,0,+400)`=左|中|右。
-# 句柄选择只求"别撞上宿主正在用的那一个"（同句柄 → 新图顶掉旧图；不同句柄 → 两层并存）：
-#   * 在场 1 人                -> st03（全语料 5128/5603 = 92%）
-#   * 源槽 3 且槽 4 同时在屏   -> st05（「同框第二张」；角色偏侧是 73–89% 的惯例，不是规则）
-#   * 其余                     -> st03
-# 本补丁 12 个宿主的插入段：33/34 个时刻是单人，全部落在高置信分支。
+# 槽位映射（精确引擎语义，不用启发式）：转换器发原版位号占位符（`sqNN`/`sdNN`/`sxN族`），
+# 由插入宿主的解析器按真实 WS2 图层状态展开（见 `tool/portrait_map.py`）。
 # 位置由原版 `48` 的 `xabspos` 经 `steam_x()` 量化为 Steam 的 `{0, ±275, ±400}` 之一。
 # ⚠️ **这只是启发式，未获真值验证**。曾用「角色代码 + 同角色内 x 排序」配对两侧，得一致率 94.7%，
 # 但**基准是配对本身**（配对错则一致率无意义），不是误差度量 —— 那个标定脚本已随锚点输入清理而删除。
@@ -91,9 +89,6 @@ PORTRAIT_46_RESET = (b'\x06\x00\xf0'
 # 根因：**Steam 对场景重新编排**——同一角色的站位取决于当时谁在场，**不存在纯 x 的函数**。
 # 精确复现须按**对白内容**对齐两侧帧（尚未做）；现表只保证大致的左/中/右。
 # 详见 doc/wsc_to_ws2_conversion.md §3.3。
-PORTRAIT_SLOT_MAIN = 'st03'
-PORTRAIT_SLOT_SECOND = 'st05'
-
 # 原版 x（**有符号** u16；800 宽屏幕）-> Steam 站位（屏幕中心为原点，1280 宽）。
 # ⚠️ **启发式，未验证为真值**（见上方说明；那个 94.7% 是自指一致率）。
 # 元组为 (上界, 输出值)，`None` = 兜底。
@@ -110,10 +105,9 @@ PORTRAIT_Y = -40.0      # 立绘标准高度（全语料 7,663/7,849 = 98%，这
 def steam_x(x_raw):
     """原版 `48.xabspos`（无符号读出的 u16）-> Steam `46` 的 x。见上方 POSITION_TIERS。"""
     x = x_raw - 0x10000 if x_raw >= 0x8000 else x_raw
-    if x == 0:          # ⚠️ 原版 x==0 是**贴左缘**（引擎无分支，见 doc/engine-mechanics.md）；
-                        # 此处特判成 0 是**已知偏差**，会与同屏居中角色叠（CCD0022A 实证）。
-                        # 保留原行为待定；精确处理走 resource/position_overrides.json。
-        return 0.0
+    # 原版 x==0 是「贴左缘」不是哨兵（引擎无分支，见 doc/engine-mechanics.md）：同样
+    # 走 `POSITION_TIERS` 首档区间（0..150 → 左 `-275`）。逐条修正仍由
+    # `position_overrides.json` / `portrait_position_overrides.json` 优先。
     for bound, val in POSITION_TIERS:
         if bound is None or x < bound:
             return val
@@ -170,8 +164,8 @@ def _load_scene_overrides():
     return _SCENE_OVERRIDES
 
 
-def scene_portrait_x(stem, char, x_src):
-    """查场景级覆盖：`(源脚本, 角色, 源 x)` -> x_steam；无匹配则 None。先匹配先胜。"""
+def scene_portrait_x(stem, char, x_src, row=None):
+    """查场景级覆盖：`(源脚本, 角色, 源 x [, 源行])` -> x_steam；无匹配则 None。先匹配先胜。"""
     for r in _load_scene_overrides():
         if r.get('script') != stem:
             continue
@@ -179,84 +173,15 @@ def scene_portrait_x(stem, char, x_src):
             continue
         if 'when_x' in r and r['when_x'] != x_src:
             continue
+        if 'when_row' in r and r['when_row'] != row:
+            continue
         return r['x_steam']
     return None
 
 
-def portrait_slots(instrs):
-    """预处理每个立绘 `48` 的 Steam 槽位，返回 {wsc_offset: 'stNN'}。
-
-    槽位开关 `49` 出现在 `48` **之后**，而 `48` 是发射时机，所以必须先扫一遍。
-    这是**近似**（见上方说明），不是从原版推导出来的对应关系。
-    """
-    vis = {}            # 原版槽号 -> 是否在屏
-    out = {}
-    for k, i in enumerate(instrs):
-        if i.opcode == 0x49:
-            a, b = i.fields.get('a'), i.fields.get('b')
-            if a is not None and b is not None:
-                vis[a] = (b == 1)
-        elif i.opcode == 0x48 and PORTRAIT_RE.match(i.fields.get('name', '')):
-            src = None
-            for j in instrs[k + 1:k + 6]:
-                if j.opcode == 0x49 and j.fields.get('b') == 1:
-                    src = j.fields.get('a')
-                    break
-            second = (src == 3 and vis.get(4))
-            out[i.offset] = PORTRAIT_SLOT_SECOND if second else PORTRAIT_SLOT_MAIN
-    return out
-
-def hide_slots(instrs):
-    """`49 <位号> b=0`（隐藏立绘）偏移 -> 该清哪个 `stNN`。
-
-    口径：按**原版顺序**跟踪「每个位号当前绑的是哪个槽」——由「立绘 `48` + 紧随的 `49 b=1`」
-    给出（与 `portrait_slots()` 同源），隐藏时清的就是这个槽 ⇒ 显示与隐藏**同源**，
-    不可能清错层；位号从未绑过立绘（背景/其它位）不返回（保持跳过，背景由 `33`/`46` 承担）。
-
-    ⚠️ 必须用**整个脚本**的指令表（`opts.slot_context`）算，不能只看当前切片/单行：
-    A 路（text_map 逐行转换）每行都是一次新的转换，行内查不到前面几行绑的槽。
-    """
-    slots = portrait_slots(instrs)
-    cur, out = {}, {}
-    for k, i in enumerate(instrs):
-        if i.opcode == 0x48 and PORTRAIT_RE.match(i.fields.get('name', '')):
-            s = slots.get(i.offset)
-            if not s:
-                continue
-            for j in instrs[k + 1:k + 7]:
-                if j.opcode == 0x49 and j.fields.get('b') == 1:
-                    cur[j.fields.get('a')] = s
-                    break
-        elif i.opcode == 0x49 and i.fields.get('b') == 0:
-            s = cur.get(i.fields.get('a'))
-            if s:
-                out[i.offset] = s
-    return out
-
-
-def portrait_bits(instrs):
-    """曾与立绘 `48` 配对过的「显示位号」集合（`49 b=1`）。
-
-    判据与 `portrait_slots()` 一致：立绘 `48` 之后 6 条内若有 `49 b=1`，该位号即「立绘位号」。
-    用途：`49 b=0` 遇到**从未**作为立绘位出现过的位号（背景/其它）属**合法跳过**（计数 `hide_nonportrait`）；
-    位号在集合里却查不到当前绑定槽位，则归为 `hide_nobind`（原版此刻也没立绘在屏，同样无需清）。
-    两个计数由 `script/audit/verify_ws2_conventions.py` 的立绘隐藏闸监视。
-    """
-    out = set()
-    for k, i in enumerate(instrs):
-        if i.opcode == 0x48 and PORTRAIT_RE.match(i.fields.get('name', '')):
-            for j in instrs[k + 1:k + 7]:
-                if j.opcode == 0x49 and j.fields.get('b') == 1:
-                    out.add(j.fields.get('a'))
-                    break
-    return out
-
-# WSC 0x03/0x47 等引擎状态原语 —— 逐条有名承担者时才可跳（见 doc/wsc_to_ws2_conversion.md §3.8）
-# ⚠️ `0x49` **不能整类跳**：`b=1`（显示）与 `34`+`39`/`portrait_slots()` 冗余，但 `b=0`（隐藏）WS2 侧无等价物
-#   —— 实机证伪 2026-10-14（CCB0013 最后一句后应清立绘再切背景，立绘却挂到下一脚本）。
-#   实现：`49 <立绘位号> b=0` → 发射 `37 <对应 stNN>`；位号→槽位由 `hide_slots()` 按**原版顺序**
-#   跟踪（与 `portrait_slots()` 同源，见该函数），位号非立绘或此刻无绑定则合法跳过并计数
-#   （`hide_nonportrait` / `hide_nobind`；闸见 `script/audit/verify_ws2_conventions.py`）。
+# WSC 0x03/0x47 等引擎状态原语 —— 逐条有名承担者时才可跳（见 doc/wsc_to_ws2_conversion.md §3.8）。
+# `0x49` 按精确引擎语义处理：`b` 只是槽可见标志；有效显示/隐藏由 `portrait_map` 的状态机判定，
+# 隐藏事件发 `37` 占位符（清宿主当前真正挂着该原版槽内容的层）；已隐再隐/显已显为合法 no-op。
 SKIPPED_OPS = None  # 由 default 分支统一处理并计数
 
 
@@ -294,26 +219,44 @@ class ConvertOptions:
         # 运行时可用的资源名集合（大写）。给了才做「不存在就不发射」的防御；
         # 目前只用于蒙版（见 emit_mask）与立绘（见 emit_portrait_block）。
         self.available = kw.get('available', None)
-        # 立绘槽位判定（`portrait_slots`）要用**整脚本**的指令流才有上下文 ——
-        # 切片转换（`convert_range`）里它只看得到切片那几条，会把「同框第二张」判成主槽。
-        # 给了它就按它算槽位（切片只决定**转哪一段**，不决定槽位判定）。
+        # 原版 `49` 可见性状态机要按**整脚本**指令流才有上下文（切片只转其中一段）。
         self.slot_context = kw.get('slot_context', None)
-        # `{立绘族(前4字符): 槽名}` —— **沿用宿主/骨架给该角色用的那一个槽**。
-        # 不给的话，注入的立绘可能落到别的槽，而骨架在同段时间里也摆着同一个角色 ⇒ **两个同屏**。
-        # 见 doc/wsc_to_ws2_conversion.md §3.3「句柄选择的实质是「别撞上宿主正在用的那一个」」。
-        self.family_slots = kw.get('family_slots', {}) or {}
         # {PNA 名(大写): 记录数} —— 决定 `39` 的帧号形态（见 PORTRAIT_ATTRS_BY_LAYERS）。
         # 不传时按 4 条形态发射并逐条告警：1 条记录的 PNA 用 4 条形态会**帧号越位**。
         self.pna_layers = kw.get('pna_layers', {})
         # True = 立绘一律用「只用大图」形态（`c=1 [3]`，渲染上静态），不叠加表情补丁。
         # 默认 False：与周边 Steam 原生段落一致（宿主 265 块里 263 块用「大图+补丁」）。
         self.portrait_big_only = kw.get('portrait_big_only', False)
+        # 转换器按原版引擎语义发占位符（`sqNN` / `sdNN` / `sxN<族>`），由插入宿主的解析器
+        # 按真实 WS2 图层状态展开（`tool/portrait_map.py`）。`symbolic_clear_style`：
+        #   'bit'    -> 37 sdNN（等长占位符；切片内部有绝对偏移时必须用它）
+        #   'family' -> 37 sxN<族>（自带族名；逐行 stage 无跳转、可独立解析）
+        self.symbolic_clear_style = kw.get('symbolic_clear_style', 'bit')
 
 
 # 立绘默认淡入与清立绘淡出（取自 Steam 原生 64...65 众数：
 # 纯立绘批 5,495/6,875 = (0.3s, mode=0)；清立绘 / 清+立绘批众数 = (0.5s, mode=0)）
 PORTRAIT_FADE = 0.3
 CLEAR_FADE = 0.5
+
+
+def portrait_entry_bytes(slot_name, fname, x_out, pna_layers,
+                         portrait_big_only=False):
+    """单条立绘块字节（34+39+LAYER_ORDER+46重置+46位置）——转换器与写盘器差量补绑的唯一信源。"""
+    s = slot_name.encode('ascii') + b'\x00'
+    layers = pna_layers.get(fname.upper())
+    if portrait_big_only and layers == 4:
+        attrs = PORTRAIT_ATTRS_BIG_ONLY
+    else:
+        attrs = PORTRAIT_ATTRS_BY_LAYERS.get(layers)
+    if attrs is None:
+        attrs = PORTRAIT_ATTRS
+    return (b'\x34' + s + fname.encode('ascii') + b'\x00\x01\x01'
+            + b'\x39' + s + attrs
+            + LAYER_ORDER
+            + b'\x46' + s + PORTRAIT_46_RESET
+            + b'\x46' + s + b'\x00\x00\x00'
+            + _f32(x_out) + _f32(PORTRAIT_Y) + _f32(0.0) + _f32(0.0))
 
 
 def _f32(x):
@@ -337,9 +280,6 @@ class _Emitter:
         # `report['dialogues']` 只数切片内的对白，须加上切片前已发的对白数才是绝对行。
         self.dialogue_row_base = dialogue_row_base
         self.out = bytearray()
-        # 位号(`49 a`) -> 当前绑定的 stNN：由「立绘块 + 紧随的 `49 b=1`」推得（与 `portrait_slots()` 同源），
-        # `49 b=0` 时清同一个槽 —— 显示与隐藏同源，不可能清错层（见下 0x49 分支）
-        self.slot_of_bit = {}
         self.fixups = []        # (out_off, wsc_target_offset | 'EXIT')
         self.labels = {}        # wsc_offset -> out_off
         self.jump_targets = {i.fields['target_offset'] for i in instrs
@@ -366,9 +306,10 @@ class _Emitter:
         self.pending_voice = None
         self.pending_fade = None
         self.suppress_next_wait = False
-        self.portrait_slots = portrait_slots(opts.slot_context or instrs)
-        self.hide_slot_by_off = hide_slots(opts.slot_context or instrs)
-        self.portrait_bits = portrait_bits(opts.slot_context or instrs)   # 见模块顶部说明
+        _ctx = opts.slot_context or instrs
+        self.portrait_actions = PM.scan_actions(_ctx)
+        self.portrait_clear_actions = PM.effective_clear_actions(_ctx)
+        self.cancel_loads = PM.cancel_immediate_loads(_ctx)
         self.exit_label_off = None
         self.has_choice = False
         self.pool_index = opts.pool_start  # 字符串池序号：`14` 的 id 与 `0f` 的 strid 共用
@@ -380,6 +321,7 @@ class _Emitter:
         self.vis_batch = None                   # None | 'bg' | 'portrait' | 'clear' | 'clear+portrait'
         self.vis_fade = 0.0
         self.vis_mode = 0
+
 
     # -- 基础设施 ----------------------------------------------------------
     def warn(self, msg):
@@ -547,6 +489,35 @@ class _Emitter:
         self.expire_fade()
         self.count('image_block')
 
+    def _portrait_x_out(self, name, x_raw):
+        """原版最终 x（`48`/`a1` 后）→ WS2 `46.x`：场景覆盖/自动覆盖优先，否则 `steam_x()`。"""
+        char = _lead_code(name)
+        x_signed = x_raw - 0x10000 if x_raw >= 0x8000 else x_raw
+        _row = self.dialogue_row_base + self.report['dialogues'] + 1
+        x_ov = scene_portrait_x(self.stem, char, x_signed, _row)
+        if x_ov is None:
+            x_ov = position_override(self.stem, _row, char)
+        return x_ov if x_ov is not None else steam_x(x_raw)
+
+    def emit_portrait_move(self, name, x_raw, bit):
+        """原版 `0xa1` 位置更新 → WS2 `46`（只改位置，不重新绑资源）。"""
+        fname = self.rename(name) + '.PNA'
+        # `0xa1` 许可作用在**前一段已显示的槽**（`48` 可能在上一条插入行的 stage 里），
+        # 不能要求本片段再次绑定过；真实槽名由宿主解析器按跨块状态解析。
+        if self.opts.available is not None and fname.upper() not in self.opts.available:
+            self.count('portrait_move_skipped')
+            return
+        x_out = self._portrait_x_out(name, x_raw)
+        if self.vis_batch is None:
+            self.open_vis_batch('portrait', PORTRAIT_FADE, 0)
+        if self.opts.symbolic_clear_style == 'family':
+            tok = PM.move_token_family(bit, fname[:4].upper())
+        else:
+            tok = PM.move_token_bit(bit)
+        self.raw(b'\x46' + tok.encode('ascii') + b'\x00\x00\x00\x00'
+                 + _f32(x_out) + _f32(PORTRAIT_Y) + _f32(0.0) + _f32(0.0))
+        self.count('portrait_move')
+
     def emit_portrait_block(self, name, offset, x_raw, x_override=None, bit=None):
         """0x48-04 -> 立绘块（34 + 39 + LAYER_ORDER + 46 重置 + 46 位置）。
 
@@ -562,16 +533,10 @@ class _Emitter:
             self.count('portrait_skipped_missing')
             self.warn('立绘 %s（-> %s）在归档里不存在，已跳过' % (name, fname))
             return
-        # **槽位**：优先沿用「本脚本里该角色（立绘族=名前4字符）用的那一个」（`family_slots`）——
-        # 否则注入的立绘可能落到别的槽，而骨架在同段时间里也摆着同一个角色 ⇒ **两个同屏重叠**
-        # （实测 `CCA0015` 見里：骨架 st07、注入 st03）。这正是模块顶部说的
-        # 「句柄选择的实质是「别撞上宿主正在用的那一个」」。
-        slot = self.opts.family_slots.get(fname[:4].upper()) \
-            or self.portrait_slots.get(offset, PORTRAIT_SLOT_MAIN)
-        if bit is not None:
-            # 记下「这个位号现在绑的是哪个槽」；后面的 `49 <位号> b=0` 要清的就是它
-            self.slot_of_bit[bit] = slot
-        s = slot.encode('ascii') + b'\x00'
+        # **槽位占位符**：原版位号 -> `sqNN`，由宿主解析器按真实图层状态落成 `stNN`
+        if bit is None:
+            raise ValueError('立绘 %s 缺少原版位号' % name)
+        slot = PM.bind_token(bit)
         # `39` 的帧号形态必须匹配目标 PNA 的记录数（见 PORTRAIT_ATTRS_BY_LAYERS）。
         layers = self.opts.pna_layers.get(fname.upper())
         if self.opts.portrait_big_only and layers == 4:
@@ -586,12 +551,8 @@ class _Emitter:
             self.count('portrait_x_override')
         self.report['images'].append(('portrait', name, fname))
         self.open_vis_batch('portrait', PORTRAIT_FADE, 0)
-        self.raw(b'\x34' + s + fname.encode('ascii') + b'\x00\x01\x01'
-                 + b'\x39' + s + attrs
-                 + LAYER_ORDER
-                 + b'\x46' + s + PORTRAIT_46_RESET
-                 + b'\x46' + s + b'\x00\x00\x00'
-                 + _f32(x_out) + _f32(PORTRAIT_Y) + _f32(0.0) + _f32(0.0))
+        self.raw(portrait_entry_bytes(slot, fname, x_out, self.opts.pna_layers,
+                                      self.opts.portrait_big_only))
         self.expire_fade()
         self.count('portrait_block')
 
@@ -769,6 +730,12 @@ class _Emitter:
                     self.warn('0x46 CG_BACK (恢复上一张CG) 无 WS2 等价指令，已跳过')
                 else:
                     self.emit_image_block(name, self.take_fade())
+            elif op == 0xa1:
+                act = self.portrait_actions.get(ins.offset)
+                if act and act[0] == 'move':
+                    self.emit_portrait_move(act[4], act[2], act[1])
+                else:
+                    self.count(None, op)
             elif op == 0x48:
                 name = ins.fields['name']
                 # **名字**才是形态判据，不是 params。全语料实测 params 与名字并不一一对应
@@ -777,21 +744,15 @@ class _Emitter:
                 # 立绘族只有 `TC**`/`TB**`（Steam 侧 `.PNA`），其余（BGCC/SGCC/EFCC/EVCC）
                 # 都是整屏图（`.PNG`）。
                 if PORTRAIT_RE.match(name):
+                    if ins.offset in self.cancel_loads:
+                        # 原版 48 后同槽 49 b=0 在同一展示边界前：不产生可见帧；
+                        # 后续 show 会按记忆的槽内容重新发完整块，此处不发射（防 WS2 同批自毁）
+                        self.count('portrait_load_cancelled')
+                        i += 1
+                        continue
                     x_raw = struct.unpack_from('<H', ins.operands, 1)[0]
-                    char = _lead_code(name)
-                    x_signed = x_raw - 0x10000 if x_raw >= 0x8000 else x_raw
-                    # 场景级覆盖优先（还原场景用）；未命中再查自动覆盖表
-                    # （键：绝对源行(1-based) = 切片前对白数 + 切片内已发对白数 + 1）
-                    x_ov = scene_portrait_x(self.stem, char, x_signed)
-                    if x_ov is None:
-                        x_ov = position_override(
-                            self.stem,
-                            self.dialogue_row_base + self.report['dialogues'] + 1, char)
-                    bit = None
-                    for _j in instrs[i + 1:i + 7]:      # 紧跟本立绘的「显示位」
-                        if _j.opcode == 0x49 and _j.fields.get('b') == 1:
-                            bit = _j.fields.get('a')
-                            break
+                    x_ov = self._portrait_x_out(name, x_raw)
+                    bit = PM.portrait_bit(ins)
                     self.emit_portrait_block(name, ins.offset, x_raw, x_ov, bit=bit)
                 else:
                     self.emit_image_block(name, self.take_fade())
@@ -800,17 +761,27 @@ class _Emitter:
                 # ⚠️ **`b=0`（隐藏）不能跳** —— WS2 侧清槽只能靠 `37`，不补就会一直挂着
                 # （2026-10-14 实机：CCB0013 应清立绘再切背景，立绘却挂到下一脚本）。
                 # 位号从未绑定过立绘（背景/其它位）→ 保持跳过（背景由 `33`/`46` 承担）。
-                bit, show = ins.fields.get('a'), ins.fields.get('b')
-                slot = None if show else (self.hide_slot_by_off.get(ins.offset)
-                                          or self.slot_of_bit.get(bit))
-                if slot:
+                hidden = self.portrait_clear_actions.get(ins.offset)
+                if hidden is not None:
+                    _bit, _fam = hidden[1], hidden[2]
+                    if self.opts.symbolic_clear_style == 'family':
+                        tok = PM.clear_token_family(_bit, _fam)
+                    else:
+                        tok = PM.clear_token_bit(_bit)
                     self.open_vis_batch('clear', CLEAR_FADE, 0)
-                    self.raw(b'\x37' + slot.encode('ascii') + b'\x00')
+                    self.raw(b'\x37' + tok.encode('ascii') + b'\x00')
                     self.count('clear_sprite')
-                elif bit is not None and bit not in self.portrait_bits:
-                    self.count('hide_nonportrait')   # 位号从不与立绘配对（背景/其它）⇒ 合法跳过
                 else:
-                    self.count('hide_nobind')        # 立绘位号此刻无绑定槽位（原版此时也没立绘在屏）⇒ 无需清
+                    act = self.portrait_actions.get(ins.offset)
+                    if not act:
+                        self.count('hide_noop')      # 原版状态无变化（已隐再隐 / 显已显）
+                    elif act[0] == 'show':
+                        _bit, _s = act[1], act[2]
+                        _name = _s['name']
+                        _xr = _s['x_raw']
+                        _xov = self._portrait_x_out(_name, _xr)
+                        self.emit_portrait_block(_name, ins.offset, _xr, _xov, bit=_bit)
+                        self.count('show_sprite')
             elif op == 0x64:
                 # `64` 既不是句柄也不是位置（见模块顶部说明），不参与发射，只计数
                 self.count(None, op)
@@ -992,7 +963,13 @@ def convert_range(wsc_decrypted, stem, opts=None, start_offset=0, end_offset=Non
 
 def convert(wsc_decrypted, stem, opts=None):
     """转换单个已解密 WSC。返回 (ws2_decoded_bytes, report_dict)。"""
-    return convert_range(wsc_decrypted, stem, opts)
+    opts = opts or ConvertOptions()
+    data, rep = convert_range(wsc_decrypted, stem, opts)
+    st = PM.PortraitResolverState()
+    data = PM.resolve_injected(data, st)
+    if st.warnings:
+        rep.setdefault('warnings', []).extend(st.warnings)
+    return data, rep
 
 
 def decrypt_wsc(raw):

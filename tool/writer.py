@@ -32,8 +32,8 @@
 import struct
 from pathlib import Path
 
-from tool import arcbuild, speaker, wsc, ws2, ws2disasm
-from tool.wsc2ws2 import decrypt_wsc
+from tool import arcbuild, portrait_map as PM, speaker, wsc, ws2, ws2disasm
+from tool.wsc2ws2 import decrypt_wsc, portrait_entry_bytes
 
 ROOT = Path(__file__).resolve().parent.parent
 WSC_DIR = ROOT / 'resource' / 'corpus' / 'wsc'
@@ -219,132 +219,235 @@ def drop_units(ins, drops):
     return kill | (cand - keep)
 
 
-def _raw_slot34(x):
-    """`0x34` 的槽名（反汇编器把首字节拆成 `tag`，剩下的是 `t03` ⇒ 补回 `s`）。"""
-    return 's' + str(x.fields.get('slot'))
-
-
-def fix_injected_slots(blob, bound, inj, inj_bg=None):
-    """给**注入块**补「换槽前清槽」：块内每个 `34`，若**同族**（名前 4 字符）此刻还绑在别的槽上，
-    就先发一条 `37 <那个槽>` 把它清掉 —— 否则同一个角色会**两个槽同屏**（重叠）。
-
-    `bound` = `{槽名: 族}`，`inj` = **此刻占着该槽的是不是注入块摆的**（槽名集合），
-    `inj_bg` = 注入块此刻占用的 `bg01` 等高于 `ev` 的背景槽集合（防后续骨架 `33 ev` 被盖），
-    均由调用方在**流式重建**过程中维护。
-    当 `34` 已位于 `64...65` 批内时直接插入 `37`（与 `34` 同批）；若意外在批外则包 `64...65`。
-    返回改写后的字节；同时把本块绑定更新进 `bound` / `inj` / `inj_bg`。
-    """
-    ins = ws2disasm.disassemble(blob)
-    if not ins:
-        return blob
-    out, pos = bytearray(), 0
-    in_batch = False
-    for x in ins:
-        out += blob[pos:x.offset]
-        pos = x.offset + x.size
-        if x.opcode == 0x64:
-            in_batch = True
-        elif x.opcode in (0x65, 0x66):
-            in_batch = False
-        elif x.opcode == 0x37:
-            nm = (x.fields.get('name') or '').lower()
-            if nm == '*':
-                bound.clear(); inj.clear()
-                if inj_bg is not None:
-                    inj_bg.clear()
-            else:
-                bound.pop(nm, None); inj.discard(nm)
-                if inj_bg is not None:
-                    inj_bg.discard(nm)
-        elif x.opcode == 0x33:
-            s33 = (x.fields.get('slot') or '').lower()
-            if inj_bg is not None and s33 in ('bg01', 'bg02'):
-                inj_bg.add(s33)
-        elif x.opcode == 0x34:
-            s = _raw_slot34(x)
-            f = (x.fields.get('file') or '')[:4].upper()
-            clears = []
-            for s2, f2 in sorted(bound.items()):
-                if f2 == f and s2 != s:
-                    clears.append(s2)
-                    bound.pop(s2, None); inj.discard(s2)
-            if clears:
-                cbytes = b''.join(b'\x37' + s2.encode('ascii') + b'\x00' for s2 in clears)
-                if in_batch:
-                    out += cbytes                                    # 已在 64...65 批内，直接同批清除
-                else:
-                    out += (b'\x64\x00' + cbytes
-                            + b'\x65\x00\x00\x00' + struct.pack('<f', 0.5) + bytes(6))
-            bound[s] = f
-            inj.add(s)
-        out += blob[x.offset:x.offset + x.size]
-    out += blob[pos:]
-    return bytes(out)
-
-
 def rebuild(raw, ins, plan, drops=frozenset(), vc=None, del2e=frozenset(), plan2e=None,
-            stage=None, cell_stage=None):
+            stage=None, cell_stage=None, cell_expect=None, insert_expect=None,
+            pna_layers=None, seam_stage=None):
     """按 plan={占位序: [(prefix, text, zh), ...]} 在指定占位**之后**插入、
     按 drops={占位序} **删格**、按 `vc={占位序: 名}` **同步名字框**、按 `del2e={语音文件名}` **删语音**；
     并重算池序号与**文件内跳转**。
 
-    ⚠️ **文件内跳转必须回写**：`rebuild` 会重算 `14` 的 id、`0f` 的 strid，以及所有
-    **文件内绝对偏移**（`06` 的目标、`0f` 条目内的 `06`、`01` 的 `a`/`b`）。
-    做法与 `splice_restoration.rebase_offsets` 同源：先记「旧指令偏移 → 新偏移」，
-    再把每个跳转目标按该映射改写；映射里找不到目标时如实告警、不回写。
-
-    **删格 = 删整格**（2026-09-25 改）：不只去掉那一格的 `14`，连同它的**设名/清框 `15`**
-    一并移除（`drop_units`，带「不改动任何存活格名字框」的守卫）。旧行为只删 `14`、留下
-    孤立的 `15`（死件），并让「一格」的边界糊掉。
-
-    **`stage={at_k: [字节…]}`（2026-09-26 补）**：插入行**随行的原版画面演出**（立绘/背景/CG，
-    由 `script/build_original_stage.py` 用同一个转换器转出）。按位置与 `plan[at_k]` 一一对应，
-    在每行的 `2e`/`15`/`14` **之前**发出（原生顺序：演出块 → `2e` → `15` → `14`）。
-
-    **`cell_stage={槽位: 字节}`（同日补，洞 2）**：给**某个已有格**补原版随行画面演出 ——
-    用于「台词取自原版、但 Steam 骨架没把说话人立绘摆上屏」的格（顶层覆盖层
-    `resource/text_map_stage.json`），发法同上。
-
-    **指令排布照抄 Steam**：相邻的两条 `15` 一律**原样发出**（此前是「后者覆盖前者」⇒ 把
-    Steam 每句自带的清框压掉了，全库 273 个脚本因此偏离原生写法）。
-
-    **`vc` / `del2e`（2026-09-20 补，为「覆盖」类处置）**：把某格的显示文本换成**另一个人**的原版台词时，
-    该格的 `%LC` 必须同步（「不得改动名字框」的本意就是**台词与角色名一致**）；
-    而该格上若挂着**借自别处**的语音，也要一并删掉 —— 否则音文不符。
-    - `vc[占位序] = 名` ⇒ 把**紧邻该格之前的那条 `15`** 的前缀改成 `%LC<名>`；
-    - `del2e` ⇒ 删掉文件里 `file` 命中该集合的 `2e`。
+    - `stage={at_k: [字节…]}`：插入行随行原版演出（按 `plan[at_k]` 一一对应）。
+    - `cell_stage={槽位: 字节}`：洞 2 单格补演出；`seam_stage={槽位: 字节}`：接缝增量演出
+      （解析时传入本句宿主刚原生绑定的族集合，做整实体跳过 + 空批剔除）。
+    - `cell_expect` / `insert_expect`：目标立绘快照（`[{'bit','fam','pna','x'}]`），由
+      `_align_expect` 做最小扰动差量对账：只清注入残留槽、已在屏的同族不动、只补缺失族。
+    - `pna_layers`：`{PNA名: 记录数}`，决定差量补绑的 `39` 帧号形态。
     """
     out = bytearray()
     remap = {}                      # 旧指令偏移 → 新输出偏移
     fix = []                        # (新输出里的绝对位置, 旧目标)
     pos, pool, si = 0, 0, 0
-    buf15 = None                    # 尚未发出的最后一条 `15`（其前缀可能要按下面那格改写）
-    buf_pfx = ''                    # 缓冲的 `15` 的前缀（插入段发完要**恢复现场**）
-    kill = drop_units(ins, drops) if drops else set()   # 被删格：`14` + 其设名/清框 `15`
+    buf15 = None                    # 尚未发出的最后一条 `15`
+    buf_pfx = ''
+    kill = drop_units(ins, drops) if drops else set()
     nxt = {ins[j].offset: ins[j + 1] for j in range(len(ins) - 1)}
-    bound = {}                      # {槽名: 立绘族} —— 流式维护，供「换槽前清槽」判据用
-    inj = set()                     # 此刻占着该槽的是「注入块摆的」—— 只有它会成为被清对象
-    inj_bg = set()                  # 注入块占用的 bg01/bg02 槽（防遮挡后续骨架 33 ev）
-    for i in ins:
+    pna_layers = pna_layers or {}
+    WARN = []
+    pstate = PM.PortraitResolverState(warnings=WARN)
+    snap = {}
+    after_terminator = False
+    pre_staged = set()
+
+    def _targets_of(x):
+        ts = []
+        if x.opcode == 0x06:
+            t = x.fields.get('target')
+            if t:
+                ts.append(t)
+        elif x.opcode == 0x01 and x.fields.get('mode') != 0:
+            for field in ('a', 'b'):
+                v = x.fields.get(field) or 0
+                if v:
+                    ts.append(v)
+        elif x.opcode == 0x0f:
+            for e in (x.fields.get('entries') or []):
+                if e.get('jump_op') == 6 and e.get('target'):
+                    ts.append(e['target'])
+        return ts
+
+    def _active_families():
+        return tuple(sorted(li.family for li in pstate.layers.values()))
+
+    def _native_cell_fams():
+        return {li.family for li in pstate.layers.values()
+                if li.origin == 'native' and li.native_this_cell}
+
+    def _set_mapping(bit, slot, fam):
+        if bit is None:
+            return
+        pstate.srcmap[bit] = slot
+        pstate.srcfam[bit] = fam
+        pstate.owner[slot] = bit
+        for b2, s2 in list(pstate.srcmap.items()):
+            if s2 == slot and b2 != bit:
+                pstate.srcmap.pop(b2, None)
+
+    def _align_expect(tag, exp_slots, is_seam=False):
+        """按需差量对账：只清注入残留槽、保护宿主原生槽、同族在屏 No-Op、仅补缺失族。"""
+        if exp_slots is None:
+            return
+        items = []
+        for e in exp_slots:
+            if isinstance(e, dict):
+                items.append({'bit': e.get('bit'),
+                              'fam': (e.get('fam') or '').upper(),
+                              'pna': e.get('pna') or '',
+                              'x': float(e.get('x', 0.0))})
+            else:
+                items.append({'bit': None, 'fam': str(e).upper(),
+                              'pna': '', 'x': 0.0})
+        items.sort(key=lambda it: (it['bit'] is None, it['bit'] if it['bit'] is not None else 999))
+        want_counts = {}
+        for it in items:
+            want_counts[it['fam']] = want_counts.get(it['fam'], 0) + 1
+
+        # 1) 逐期望条目匹配当前在屏同族槽：优先本 bit 已映射槽，其次原生槽，再按槽号
+        matched = {}
+        used = set()
+        for idx, it in enumerate(items):
+            fam = it['fam']
+            cand = [(slot, li) for slot, li in pstate.layers.items() if li.family == fam
+                    and slot not in used]
+            if not cand:
+                continue
+            bit = it['bit']
+            cand.sort(key=lambda kv: (
+                0 if (bit is not None and pstate.srcmap.get(bit) == kv[0]) else 1,
+                0 if pstate.owner.get(kv[0]) in (None, bit) else 1,
+                0 if kv[1].origin == 'native' else 1,
+                int(kv[0][2:]) if kv[0][2:].isdigit() else 999))
+            slot = cand[0][0]
+            matched[idx] = slot
+            used.add(slot)
+
+        # 2) 只有**注入来源**且未被匹配的多余槽才清；原生槽绝不清理
+        extra_slots = sorted(
+            (slot for slot, li in pstate.layers.items()
+             if slot not in used and li.origin == 'inj' and not li.native_this_cell),
+            key=lambda s: int(s[2:]) if s[2:].isdigit() else 999)
+        for slot in extra_slots:
+            pstate.clear(slot)
+
+        # 3) 同步保留在屏槽的原版位号映射
+        for idx, slot in matched.items():
+            it = items[idx]
+            _set_mapping(it['bit'], slot, it['fam'])
+
+        # 4) 仅对当前不在屏（未匹配）的期望条目差量补绑
+        bind_chunks = []
+        claimed = set(used)
+        for idx, it in enumerate(items):
+            if idx in matched:
+                continue
+            fam = it['fam']
+            bit = it['bit']
+            if bit is None:
+                free = next((s for s in PM.ST_SLOTS if s not in pstate.layers), None)
+                if free is None:
+                    raise ValueError('立绘状态不符 @%s: 无空闲槽补绑 %s' % (tag, fam))
+                target = free
+            else:
+                target, extras = pstate.resolve_bind(bit, fam)
+                bad = [s for s in extras
+                       if s in pstate.layers and pstate.layers[s].origin == 'inj'
+                       and s not in claimed]
+                for s in bad:
+                    pstate.clear(s)
+                    extra_slots.append(s)
+            pna = it['pna']
+            if not pna:
+                raise ValueError('立绘状态不符 @%s: 快照缺少 PNA（%s）' % (tag, fam))
+            bind_chunks.append(portrait_entry_bytes(target, pna, it['x'], pna_layers))
+            if bit is None:
+                pstate.bind(target, fam, origin='inj')
+            else:
+                pstate.note_after_bind(target, fam, bit)
+            claimed.add(target)
+
+        if extra_slots:
+            extra_slots = sorted(set(extra_slots),
+                                 key=lambda s: int(s[2:]) if s[2:].isdigit() else 999)
+        if extra_slots or bind_chunks:
+            clear_bytes = b''.join(b'\x37' + s.encode('ascii') + b'\x00'
+                                   for s in extra_slots)
+            fade = 0.5 if extra_slots else 0.3
+            out.extend(b'\x64\x00' + clear_bytes + b''.join(bind_chunks)
+                       + b'\x65\x00\x00\x00' + struct.pack('<f', fade) + bytes(6))
+
+        # 5) 双不变式硬断言：不缺人 + 无注入残留
+        got = {}
+        inj = {}
+        for slot, li in pstate.layers.items():
+            got[li.family] = got.get(li.family, 0) + 1
+            if li.origin == 'inj':
+                inj[li.family] = inj.get(li.family, 0) + 1
+        for fam in sorted(set(want_counts) | set(got) | set(inj)):
+            w = want_counts.get(fam, 0)
+            g = got.get(fam, 0)
+            i = inj.get(fam, 0)
+            if w > g:
+                raise ValueError('立绘状态不符 @%s: 缺人 fam=%s 期望 %d 产物 %d'
+                                 % (tag, fam, w, g))
+            if i > w:
+                raise ValueError('立绘状态不符 @%s: 注入残留 fam=%s 注入 %d 期望 %d'
+                                 % (tag, fam, i, w))
+
+    def _apply_cell_hooks(si_, tag, include_expect=True):
+        if cell_stage and cell_stage.get(si_):
+            out.extend(PM.resolve_stage_stream(cell_stage[si_], pstate))
+        if seam_stage and seam_stage.get(si_):
+            out.extend(PM.resolve_stage_stream(
+                seam_stage[si_], pstate, frozen_fams=_native_cell_fams()))
+        if include_expect and cell_expect and si_ in cell_expect:
+            _align_expect(tag, cell_expect[si_], is_seam=True)
+
+    def _has_15_before_next_14(idx_i):
+        for j in range(idx_i + 1, len(ins)):
+            if ins[j].offset in kill:
+                continue
+            op = ins[j].opcode
+            if op == 0x14:
+                return False
+            if op == 0x15:
+                return True
+            if op in (0x07, 0xff):
+                return True
+        return False
+
+    for idx_i, i in enumerate(ins):
         out += raw[pos:i.offset]
         pos = i.offset + i.size
         if i.offset in kill:
             if i.opcode == 0x14:
-                si += 1                        # 删格：整格不输出（含其设名/清框）
+                si += 1
             continue
-        # `plan[-1]` ⇒ **补在脚本最前**（首格之前）。必须发在缓冲的 `15` **之前**，
-        # 否则首格自己的名字框会被插入段的 `15` 顶掉。
+        # 控制流分支快照恢复：只在终结指令之后、且该偏移有快照时恢复（不覆盖顺序合流）
+        if after_terminator and i.offset in snap:
+            _ns = snap[i.offset].clone()
+            _ns.warnings = WARN
+            pstate = _ns
+        # 遇到跳转指令时为尚无快照的目标记录当前状态
+        if i.opcode in (0x01, 0x06, 0x0f):
+            for _t in _targets_of(i):
+                if _t not in snap:
+                    snap[_t] = pstate.clone()
+        # `plan[-1]` ⇒ 补在脚本最前（首格之前）
         if i.opcode == 0x14 and si == 0 and plan and -1 in plan:
             _st = (stage or {}).get(-1, [])
+            _ie = (insert_expect or {}).get(-1)
+            _last_pfx = None
             for _j, (prefix, text, _zh, *_v) in enumerate(plan[-1]):
                 if _j < len(_st) and _st[_j]:
-                    out += fix_injected_slots(_st[_j], bound, inj, inj_bg)   # 随行演出（含换槽前清槽）
+                    out.extend(PM.resolve_stage_stream(_st[_j], pstate))
+                if _ie and _j < len(_ie) and _ie[_j] is not None:
+                    _align_expect('insert k=-1#%d' % _j, _ie[_j])
                 if _v and _v[0]:
                     out += mk2e(_v[0])
                 out += mk15(prefix)
                 out += mk14(pool, text)
                 pool += 1
-            if buf15 is None:              # 首格自带 `15` 时无需恢复（下面会原样发出）
+                _last_pfx = prefix
+            if buf15 is None and _last_pfx != buf_pfx:
                 out += mk15(buf_pfx)
         # 到了非 `15` 指令：先把缓冲的 `15` 发出（若下面那格要改名，先改）
         if i.opcode != 0x15 and buf15 is not None:
@@ -353,55 +456,58 @@ def rebuild(raw, ins, plan, drops=frozenset(), vc=None, del2e=frozenset(), plan2
             out += buf15
             buf15 = None
         elif i.opcode == 0x14 and vc and si in vc:
-            # 该格**不自带名字框**（原布局靠继承上一格）。若不对它改名，它会沿用上一个人的名字
-            # —— 全库 1,263 个这样的格子，此刻恰好同人所以屏上没露，换人即张冠李戴。
-            # 主动补一条 `15`（引擎只看最后一条，行为不变，但不再依赖运气）。
             out += mk15(vc[si]); buf_pfx = vc[si]
-        # `cell_stage={槽位: 字节}`（2026-09-26 补，洞 2）：该格**补原版随行画面演出** ——
-        # 用于「台词取自原版、但 Steam 骨架没把说话人立绘摆上屏」的格（见 resource/text_map_stage.json）。
-        # 发在 `2e`/`15`/`14` 之前（原生顺序），且必须在 `remap` 之前（否则跳转偏移会指到它）。
-        if cell_stage and i.opcode in (0x14, 0x0f) and cell_stage.get(si):
-            out += fix_injected_slots(cell_stage[si], bound, inj, inj_bg)
-        # `plan2e={占位序: 文件名}` ⇒ 给该格**补挂**一条 `2e`。
-        # 位置与原生一致：`15`(清名) … `2e` … `15 <名>` … `14`，故发在缓冲的 `15` **之前**。
+        # 前导 0x0e 紧接 0x0f：0x0f 格的 stage/expect 必须在 0x0e 之前发出
+        if i.opcode == 0x0e:
+            _nx = nxt.get(i.offset)
+            if _nx is not None and _nx.opcode == 0x0f:
+                _has_hook = bool(
+                    (cell_stage and cell_stage.get(si))
+                    or (seam_stage and seam_stage.get(si))
+                    or (cell_expect and si in cell_expect))
+                if _has_hook:
+                    _apply_cell_hooks(si, 'cell k=%d' % si)
+                    pre_staged.add(_nx.offset)
+        # 单格补演出 + 目标快照对齐（0x14 与 0x0f 格；前导 0x0e 已发出的跳过）
+        if i.opcode in (0x14, 0x0f) and i.offset not in pre_staged:
+            _apply_cell_hooks(si, 'cell k=%d' % si)
+        # `plan2e={占位序: 文件名}` ⇒ 给该格补挂一条 `2e`（发在缓冲的 `15` 之前）
         if i.opcode == 0x14 and plan2e and si in plan2e and si not in drops:
             out += mk2e(plan2e[si])
-        # **骨架自己的立绘绑定**：换槽前清槽（**跨块**）。若同族此刻还挂在**注入块留下的**槽上，
-        # 先补一条 `37 <那个槽>` —— 否则同一角色两槽同屏（实测 CCA0030 見里：洞 2 注入 `st05`、
-        # 骨架随后改绑 `st03`，注入的那张一直没撤 ⇒ 两个見里）。
-        # ⚠️ 只清**注入来源**的槽：骨架原生的同族双槽是原生行为，一律不动。
-        #    （口径：族 = 文件名前 4 字符；在每个 `14` 处采样槽占用；数「状态跳变」处数。
-        #      `backup/Rio.arc` 全库 = **6 处**。）
-        if i.opcode == 0x33:
-            _s33 = (i.fields.get('slot') or '').lower()
-            if _s33 == 'ev' and inj_bg:
-                # 注入块曾把背景/CG 挂在高于 ev 的 bg01/bg02 且骨架本批未清 ⇒ 先同批清掉，防全不透明遮挡
-                for _sb in sorted(inj_bg):
-                    out += b'\x37' + _sb.encode('ascii') + b'\x00'
-                inj_bg.clear()
-            elif _s33 in inj_bg:
-                inj_bg.discard(_s33)
-        if i.opcode == 0x34:
-            _s = _raw_slot34(i); _f = (i.fields.get('file') or '')[:4].upper()
-            for _s2, _f2 in sorted(bound.items()):
-                if _f2 == _f and _s2 != _s and _s2 in inj:
-                    out += b'\x37' + _s2.encode('ascii') + b'\x00'
-                    bound.pop(_s2, None); inj.discard(_s2)
-        remap[i.offset] = len(out)
+        # 0x15：缓冲；执行流里先发上一条缓冲，再缓存当前
         if i.opcode == 0x15:
             if buf15 is not None:
-                out += buf15                       # 保持 Steam 排布：相邻 `15` 全部保留
+                out += buf15
             remap[i.offset] = len(out)
-            buf15 = bytes(raw[i.offset:pos])       # 先不发，等看到下一格再决定
+            buf15 = bytes(raw[i.offset:pos])
             buf_pfx = i.fields.get('prefix') or ''
+            after_terminator = False
             continue
+        remap[i.offset] = len(out)
+        # 跨块守卫放在 remap 之后 ⇒ 跳转落到该指令时也会执行守卫
+        if i.opcode == 0x33:
+            _s33 = (i.fields.get('slot') or '').lower()
+            if _s33 == 'ev' and pstate.inj_bg:
+                for _sb in sorted(pstate.inj_bg):
+                    out += b'\x37' + _sb.encode('ascii') + b'\x00'
+                pstate.inj_bg.clear()
+            elif _s33 in pstate.inj_bg:
+                pstate.inj_bg.discard(_s33)
+        if i.opcode == 0x34:
+            _s = PM._raw_slot(i)
+            _f = (i.fields.get('file') or '')[:4].upper()
+            for _s2, _li in sorted(pstate.layers.items()):
+                if _li.family == _f and _s2 != _s and _li.origin == 'inj':
+                    out += b'\x37' + _s2.encode('ascii') + b'\x00'
+                    pstate.note_after_clear(_s2)
         if i.opcode == 0x2e and del2e and (i.fields.get('file') or '') in del2e:
-            continue                               # 删该语音（借自别处、与新台词不符）
+            after_terminator = False
+            continue
         body = bytearray(raw[i.offset:pos])
         new_at, at_key = [], None
         if i.opcode == 0x14:
             at_key = si
-            struct.pack_into('<H', body, 1, pool)     # id 在指令内偏移 1
+            struct.pack_into('<H', body, 1, pool)
             pool += 1
             new_at = plan.get(si, [])
             si += 1
@@ -413,63 +519,52 @@ def rebuild(raw, ins, plan, drops=frozenset(), vc=None, del2e=frozenset(), plan2
                 fix.append((len(out) + boff, tgt))
             si += len(i.fields['entries'])
             at_key = si - 1
-            new_at = plan.get(at_key, [])             # 「选项块之后」= 最后一个条目之后
-        elif i.opcode == 0x06:                        # 独立 `06 <u32>` 无条件跳转
-            fix.append((len(out) + 1, i.fields['target']))
+            new_at = plan.get(at_key, [])
+        elif i.opcode == 0x06:
+            fix.append((len(out) + 1, i.fields.get('target')))
         elif i.opcode == 0x01 and i.fields.get('mode') != 0:
-            # `01` 自带**两个**文件内绝对偏移：`a`（指令内 +8）、`b`（指令内 +12）；0 = 无此目标。
-            # 规则按 **opcode** 定义、与 `mode` 无关（`mode` 只选比较方式与变量形态），
-            # 见 doc/engine-mechanics.md「场景出口与条件双出口」。
             for _field, _off in (('a', 8), ('b', 12)):
                 _v = i.fields.get(_field) or 0
                 if _v:
                     fix.append((len(out) + _off, _v))
         out += body
-        if i.opcode == 0x33:
-            _s33 = (i.fields.get('slot') or '').lower()
-            if _s33 == 'ev' and inj_bg:
-                # 注入块曾把背景/CG 挂在高于 ev 的 bg01/bg02 且骨架本批未清 ⇒ 先同批清掉，防全不透明遮挡
-                for _sb in sorted(inj_bg):
-                    out += b'\x37' + _sb.encode('ascii') + b'\x00'
-                inj_bg.clear()
-            elif _s33 in inj_bg:
-                inj_bg.discard(_s33)
-        if i.opcode == 0x34:                     # 骨架自己的立绘绑定也进状态
-            _s = _raw_slot34(i)
-            bound[_s] = (i.fields.get('file') or '')[:4].upper()
-            inj.discard(_s)                      # 骨架摆的不是「注入来源」
+        if i.opcode == 0x34:
+            _s = PM._raw_slot(i)
+            pstate.note_native_bind(_s, (i.fields.get('file') or '')[:4].upper(),
+                                    i.fields.get('file') or '')
         elif i.opcode == 0x37:
-            _n = (i.fields.get('name') or '').lower()
-            if _n == '*':
-                bound.clear(); inj.clear(); inj_bg.clear()
-            else:
-                bound.pop(_n, None); inj.discard(_n); inj_bg.discard(_n)
+            pstate.note_native_clear(i.fields.get('name') or '')
+        elif i.opcode == 0xc9:
+            pstate.mark_c9(i.fields.get('name') or '')
         _st = (stage or {}).get(at_key, []) if at_key is not None else []
+        _ie = (insert_expect or {}).get(at_key) if at_key is not None else None
         for _j, (prefix, text, _zh, *_v) in enumerate(new_at):
-            # 该行在原版**有画面演出** ⇒ 先原样补回（与就地插入同一套转换器转出的字节）
             if _j < len(_st) and _st[_j]:
-                out += fix_injected_slots(_st[_j], bound, inj, inj_bg)       # 含「换槽前清槽」
-            # 该行在原版**有录音** ⇒ 照原生布局先发一条 `2e`（`2e` … `15 <名>` … `14`）
+                out.extend(PM.resolve_stage_stream(_st[_j], pstate))
+            if _ie and _j < len(_ie) and _ie[_j] is not None:
+                _align_expect('insert k=%s#%d' % (at_key, _j), _ie[_j])
             if _v and _v[0]:
                 out += mk2e(_v[0])
             out += mk15(prefix)
             out += mk14(pool, text)
             pool += 1
         if new_at:
-            # **恢复现场**：插入段最后那格会把名字框改成它自己的说话人；若紧随的原始格
-            # **不自带名字框**（靠继承上一格），它就会张冠李戴 —— 全库 1,263 个这样的格子。
-            # ⚠️ 紧随的原始指令本身就是 `15`（Steam 每句自带清框）时**无需恢复** ——
-            #    下面会把它原样发出，恢复反而多插一条非原生的 `15`。
-            _nx = nxt.get(i.offset)
-            if _nx is None or _nx.opcode != 0x15:
+            _last_pfx = new_at[-1][0]
+            if (not _has_15_before_next_14(idx_i)) and _last_pfx != buf_pfx:
                 out += mk15(buf_pfx)
+        if i.opcode in (0x14, 0x0f):
+            pstate.end_cell()
+        after_terminator = i.opcode in (0x06, 0x07, 0x0f, 0xff)
+
     if buf15 is not None:
         out += buf15
     out += raw[pos:]
+    if WARN:
+        raise ValueError('portrait placeholder unresolved: %s' % WARN[:5])
     bad = 0
     for o, tgt in fix:
         nt = remap.get(tgt)
-        if nt is None:                                # 目标不是指令边界 ⇒ 不回写，如实告警
+        if nt is None:
             bad += 1
             continue
         struct.pack_into('<I', out, o, nt)

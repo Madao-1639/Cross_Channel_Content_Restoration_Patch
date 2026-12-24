@@ -4,6 +4,7 @@ Checks: Arc integrity (no padding), call-chain completeness, resource
 classification rules, resource pairing, and rebuild idempotency (SHA256
 stability).
 """
+import collections
 import hashlib
 import json
 import re
@@ -14,8 +15,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from tool import (arcbuild, layers, lng as lngmod, luac53, peres, pna, ptf,
-                  script_bugfix, ttfnames, ws2, ws2disasm)  # noqa: E402
+from tool import (archprobe, arcbuild, layers, lng as lngmod, luac53, peres,  # noqa: E402
+                  pna, portrait_map as PM, ptf, script_bugfix, ttfnames, ws2,
+                  ws2disasm)
 
 # 控制台按 UTF-8 输出（与流水线里其余脚本一致）。缺这一句时，**失败消息里任何 GBK 编不出的字符
 # 都会在 `print` 处抛 UnicodeEncodeError、把整套验收中止** —— 而失败消息恰恰是带 `−`/`⇒` 那些。
@@ -484,7 +486,7 @@ def check_seam_sprite_clear(rio):
     """
     import re as _re
     from tool import wsc as _wsc
-    from tool.wsc2ws2 import hide_slots, portrait_slots  # noqa: F401  (portrait_slots 供 hide_slots 用)
+    from tool import portrait_map as _PM
     WSC = Path('resource/corpus/wsc')
 
     def _n(s):
@@ -495,8 +497,23 @@ def check_seam_sprite_clear(rio):
             s = s.replace(ch, '')
         return s[:18]
 
+    _tm = json.loads(Path('resource/text_map.json').read_text(encoding='utf-8'))['scripts']
     n = miss = 0
     for name in sorted(k for k in rio if k.upper().endswith('.WS2')):
+        _key = name[:-4].upper()
+        _sc = _tm.get(_key)
+        if not _sc:
+            continue
+        _last = _sc.get('n_steam', 0) - 1
+        _touch = False
+        for _it in _sc['items']:
+            if _it.get('op') in ('insert', 'split', 'drop'):
+                _kk = _it.get('at_k', _it.get('k'))
+                if isinstance(_kk, int) and _kk >= _last:
+                    _touch = True
+                    break
+        if not _touch:
+            continue
         stem = name[:-4].upper()
         stem = stem[:-3] if stem.endswith('_EN') else stem
         f = WSC / (stem + '.WSC')
@@ -509,7 +526,11 @@ def check_seam_sprite_clear(rio):
         if not ins or not sdl or _n(ins[-1].fields.get('text', '')) != _n(sdl[-1].fields.get('text', '')):
             continue                     # 只对「还原到脚本末尾」的脚本判
         n += 1
-        need = {s for (o, s) in hide_slots(src).items() if o > sdl[-1].offset}
+        _fams = {a[2] for o, a in _PM.effective_clear_actions(src).items()
+                 if o > sdl[-1].offset}
+        if not _fams:
+            continue
+        need = set(_PM.seam_clear_slots(stream, _fams))
         if not need:
             continue
         # 判据：末句之后、**第一处切背景（33）之前**，这些槽位必须已被 `37` 清掉
@@ -1251,6 +1272,107 @@ def check_visual_batch_and_occlusion(rio):
         ok('视觉批次规范：相对 Steam 基线新增批外 34/39/37 与异常 64/65/66 均为 0（核了 %d 个脚本）'
            % sum(1 for k in idx if k.endswith('.WS2')))
 
+    # 同批自毁闸：闭合的 64…65/66 批次内，34 <slot> 之后不得再对同一 <slot> 发 37
+    # （多 WSC 位号压缩到同一 WS2 槽时，旧位号的隐藏会清掉本批刚绑的新立绘）
+    def scan_selfdestruct(arc_map):
+        hits = []
+        for name in sorted(k for k in arc_map if k.endswith('.WS2')):
+            ins = ws2disasm.disassemble(ws2.decode(arc_map[name]))
+            in_b = False
+            bound = set()
+            for x in ins:
+                op = x.opcode
+                if op == 0x64:
+                    in_b, bound = True, set()
+                elif op in (0x65, 0x66):
+                    in_b, bound = False, set()
+                elif in_b and op == 0x34:
+                    sl = PM._raw_slot(x)
+                    if sl:
+                        bound.add(sl)
+                elif in_b and op == 0x37:
+                    sl = x.fields.get('name')
+                    if sl == '*':
+                        if bound:
+                            hits.append('%s @0x%x: 37 * 清掉本批绑定槽 %s'
+                                        % (name, x.offset, sorted(bound)))
+                            bound.clear()
+                    elif sl in bound:
+                        hits.append('%s @0x%x: 34 后同批 37 %s' % (name, x.offset, sl))
+                        bound.discard(sl)
+        return hits
+
+    b_sd = scan_selfdestruct(STEAM_IDX)
+    a_sd = scan_selfdestruct(idx)
+    if a_sd or b_sd:
+        fail('同批立绘自毁（34 后同批 37 同槽）：基线 %d 处、产物 %d 处；例：%s'
+             % (len(b_sd), len(a_sd), a_sd[:5]))
+    else:
+        ok('同批立绘自毁：产物 0 处（基线 0 处），无 34 后同批 37 同槽')
+
+    # 同句前重复 34 / 覆写 0xc9 守卫：任意两 0x14 之间（无中间 37）同槽再次 34。
+    # 按非偏移键 Counter 差集对比 Steam 基线（放行原版 4 处基线）。
+    # Steam 基线按 text_map 的 `drop` 口径**同步忽略被删格的 14 边界**：删掉一行对话后
+    # 其前后两段原生立绘块会落在同一句区间（如 CCA0026 的 TCMM1031C→TCMM1021C），
+    # 那是原生块的合法相邻，不是注入重复；注入引入的重复键仍会被差集抓住。
+    _tm34 = json.loads(Path('resource/text_map.json').read_text(encoding='utf-8'))['scripts']
+
+    def scan_repeated34(arc_map, apply_drops=False):
+        cnt = collections.Counter()
+        c9cnt = collections.Counter()
+        for name in sorted(k for k in arc_map if k.endswith('.WS2')):
+            drops = set()
+            if apply_drops:
+                sc = _tm34.get(name[:-4].upper()) or {}
+                drops = {it['k'] for it in sc.get('items', [])
+                         if it.get('op') == 'drop' and isinstance(it.get('k'), int)}
+            last = {}
+            c9 = set()
+            si = 0
+            for x in ws2disasm.disassemble(ws2.decode(arc_map[name])):
+                op = x.opcode
+                if op == 0x14:
+                    if si not in drops:
+                        last.clear()
+                        c9.clear()
+                    si += 1
+                elif op == 0x37:
+                    nm = (x.fields.get('name') or '')
+                    if nm.lower() == '*':
+                        last.clear()
+                        c9.clear()
+                    else:
+                        last.pop(nm, None)
+                        c9.discard(nm.lower())
+                elif op == 0xc9:
+                    c9.add((x.fields.get('name') or '').lower())
+                elif op == 0x34 and x.fields.get('tag') == ord('s'):
+                    sl = PM._raw_slot(x)
+                    fn = (x.fields.get('file') or '').upper()
+                    if sl:
+                        if sl in last:
+                            key = (name, sl, last[sl], fn)
+                            cnt[key] += 1
+                            if sl.lower() in c9:
+                                c9cnt[key] += 1
+                        last[sl] = fn
+                        c9.discard(sl.lower())
+                elif op == 0x0f:
+                    si += len(x.fields.get('entries') or [])
+        return cnt, c9cnt
+
+    b_r34, b_c9 = scan_repeated34(STEAM_IDX, apply_drops=True)
+    a_r34, a_c9 = scan_repeated34(idx)
+    new_r34 = a_r34 - b_r34
+    new_c9 = a_c9 - b_c9
+    if new_r34 or new_c9:
+        fail('同句前重复 34 / 覆写 0xc9 相对 Steam 基线新增：重复 34 %d 处、覆写 c9 %d 处；例：%s'
+             % (sum(new_r34.values()), sum(new_c9.values()),
+                list(new_r34.items())[:3] or list(new_c9.items())[:3]))
+    else:
+        ok('同句前重复 34 / 覆写 0xc9：相对 Steam 基线（重复 34 基线 %d 处、覆写 c9 基线 %d 处）新增 0 处'
+           % (sum(b_r34.values()), sum(b_c9.values())))
+
     # 高槽不透明遮挡闸：检查所有未改透明度的高槽（如 bg01 盖 ev、bg02/st* 盖下层）
     lo = next(i.fields['names'] for i in ws2disasm.disassemble(ws2.decode(idx['LAYER_ORDER.WS2']))
               if i.opcode == 0x3f)
@@ -1303,6 +1425,65 @@ def check_visual_batch_and_occlusion(rio):
         ok('高槽不透明遮挡：相对 Steam 基线新增 0 处（含 bg01->ev 层级守卫）')
 
 
+def check_portrait_39_frames(rio):
+    """产物端 `0x39` 帧号上界守卫：34→39 无孤儿、PNA 层数可查、帧号全部 < 层数。"""
+    print('\n== Portrait 39 frame bounds ==')
+    pna_layers = archprobe.load_pna_layers()
+    bad, orphan, unknown, oob = [], 0, 0, []
+    n39 = 0
+    for name in sorted(k for k in rio if k.upper().endswith('.WS2')):
+        bound = {}
+        for x in ws2disasm.disassemble(ws2.decode(rio[name])):
+            if x.opcode == 0x34:
+                sl = PM._raw_slot(x)
+                if sl:
+                    bound[sl.lower()] = (x.fields.get('file') or '').upper()
+            elif x.opcode == 0x37:
+                nm = (x.fields.get('name') or '').lower()
+                if nm == '*':
+                    bound.clear()
+                else:
+                    bound.pop(nm, None)
+            elif x.opcode == 0x39:
+                nm = (x.fields.get('name') or '')
+                pna = bound.get(nm.lower())
+                if not pna:
+                    orphan += 1
+                    bad.append('%s @0x%x: 39 %s 无前置 34' % (name, x.offset, nm))
+                    continue
+                L = pna_layers.get(pna)
+                if L is None:
+                    unknown += 1
+                    bad.append('%s @0x%x: PNA %s 层数未知' % (name, x.offset, pna))
+                    continue
+                attrs = bytes.fromhex(x.fields.get('params') or '')
+                if len(attrs) < 5:
+                    bad.append('%s @0x%x: 39 params 过短 %s' % (name, x.offset, attrs.hex()))
+                    continue
+                c = attrs[2]
+                if len(attrs) < 3 + 2 * c:
+                    bad.append('%s @0x%x: 39 params 帧数不足 %s' % (name, x.offset, attrs.hex()))
+                    continue
+                ids = [struct.unpack_from('<H', attrs, 3 + 2 * k)[0] for k in range(c)]
+                n39 += 1
+                if any(f >= L for f in ids):
+                    oob.append('%s @0x%x: PNA %s 层数 %d 却请求帧号 %s'
+                               % (name, x.offset, pna, L, ids))
+    if bad or orphan or unknown or oob or n39 == 0:
+        if n39 == 0:
+            fail('产物端 0x39 帧号守卫：一条 39 都未核到')
+        if orphan:
+            fail('产物端 0x39 孤儿（无前置 34）：%d 处；例：%s' % (orphan, bad[:3]))
+        if unknown:
+            fail('产物端 0x39 目标 PNA 层数未知：%d 处；例：%s' % (unknown, bad[:3]))
+        if oob:
+            fail('产物端 0x39 帧号越界：%d 处；例：%s' % (len(oob), oob[:3]))
+        if bad and not (orphan or unknown):
+            fail('产物端 0x39 结构异常：%s' % bad[:3])
+    else:
+        ok('产物端 0x39 帧号上界：%d 条全部 < 目标 PNA 层数（孤儿 0、层数未知 0）' % n39)
+
+
 def main():
     check_arc_integrity()
 
@@ -1337,6 +1518,7 @@ def main():
     check_seam_sprite_clear(rio)
     check_script_bugfixes(rio)
     check_visual_batch_and_occlusion(rio)
+    check_portrait_39_frames(rio)
     check_voice_format_and_sidecar()
     check_caption_utf8()
     check_sysgraphic()

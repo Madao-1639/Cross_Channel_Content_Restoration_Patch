@@ -9,10 +9,11 @@
   4. 提供验收闸共用的 `verify_rules_on_rio()`，确保数据表 / 消费端 / 验收端三处同步。
 """
 import json
+import re
 import struct
 from pathlib import Path
 
-from tool import writer, ws2, ws2disasm
+from tool import portrait_map as PM, writer, ws2, ws2disasm
 
 ROOT = Path(__file__).resolve().parent.parent
 RULES_PATH = ROOT / 'resource' / 'script_bugfixes.json'
@@ -153,7 +154,9 @@ def apply_rules_to_decoded(decoded, rules):
 def verify_rules_on_rio(rio_map, rules=None):
     """验收闸共用核查：
       1. 表内每条规则在目标脚本中 `before == 0` 且 `after == 1`；
-      2. 全库所有 `.WS2` 的 `0x33`/`0x34`(tag='s')/`0x35`/`0x37` 槽名全部落在 `LAYER_ORDER`（或 `*`）。
+      2. 全库所有 `.WS2` 的 `0x33`/`0x34`(tag='s')/`0x35`/`0x37`/`0x39`/`0x46`
+         槽名全部落在 `LAYER_ORDER`（或 `*`）；
+      3. 上述 opcode 的槽名/图层名不得残留 `sqNN`/`sdNN`/`sxN<族>`/`smNN`/`smN<族>` 占位符。
 
     返回 `(checked_rules, checked_scripts, errors)`。
     """
@@ -181,20 +184,31 @@ def verify_rules_on_rio(rio_map, rules=None):
     valid_slots = set(next(
         i.fields['names'] for i in ws2disasm.disassemble(ws2.decode(lo_raw))
         if i.opcode == 0x3f))
+    ph_re = re.compile(r'^(?:sq\d\d|sd\d\d|sx\d[A-Z0-9]{4}|sm\d\d|sm\d[A-Z0-9]{4})$')
     n_scripts = 0
     for name in sorted(k for k in idx if k.endswith('.WS2')):
         n_scripts += 1
         for i in ws2disasm.disassemble(ws2.decode(idx[name])):
+            token = None
             slot = None
             if i.opcode == 0x33:
-                slot = i.fields['slot']
-            elif i.opcode == 0x34 and i.fields['tag'] == ord('s'):
-                slot = 's' + i.fields['slot']
+                token = slot = i.fields['slot']
+            elif i.opcode == 0x34:
+                token = PM._raw_slot(i)
+                if i.fields['tag'] == ord('s'):
+                    slot = token
             elif i.opcode == 0x35:
-                slot = i.fields['name']
+                token = slot = i.fields['name']
             elif i.opcode == 0x37:
-                slot = i.fields['name']
-            if slot and slot != '*' and slot not in valid_slots:
+                token = slot = i.fields['name']
+            elif i.opcode == 0x39:
+                token = slot = i.fields['name']
+            elif i.opcode == 0x46:
+                token = slot = i.fields['name']
+            if token and ph_re.match(token):
+                errors.append('%s @0x%x: 0x%02x 残留占位符 %r'
+                              % (name, i.offset, i.opcode, token))
+            elif slot and slot != '*' and slot not in valid_slots:
                 errors.append('%s @0x%x: 0x%02x 使用了 LAYER_ORDER 之外的非法槽名 %r'
                               % (name, i.offset, i.opcode, slot))
     return len(rules), n_scripts, errors

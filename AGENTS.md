@@ -119,6 +119,7 @@ tool/
 ├── ws2disasm.py     （WS2 反汇编）
 ├── wsc.py           （原版 WSC 反汇编）
 ├── wsc2ws2.py       （WSC→WS2 转换，含切片模式）
+├── portrait_map.py  （立绘精确槽位/可见性：原版状态机 + WS2 具名层占位符解析）
 ├── lng.py           （LNG 编解码 + CCS 解析）
 ├── pna.py           （PNA 分层图像读写：图层表 + 内嵌 PNG 切分 + 重序列化）
 ├── saveadv.py       （AdvHD 存档 CCST 快照链只读解析）

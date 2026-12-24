@@ -129,9 +129,10 @@ AdvHD ≥1.9 有官方**语言包**机制：游戏目录下以 locale 命名的�
 |---|---|
 | `tool/wsc.py` | 原版 WSC 反汇编（324/324 文件 100% 覆盖） |
 | `tool/ws2disasm.py` | WS2 反汇编（363 个原生脚本 100% 覆盖） |
-| `tool/wsc2ws2.py` | WSC→WS2 逐指令转换（含 `convert_range` 切片模式） |
+| `tool/wsc2ws2.py` | WSC→WS2 逐指令转换（含 `convert_range` 切片模式；立绘槽发占位符，`portrait_entry_bytes()` 为转换器与写盘器共用的立绘块信源，见 `portrait_map.py`） |
+| `tool/portrait_map.py` | 原版立绘位号状态机（统一 `step_wsc_state`，`0x46` 清可见性保缓存）+ WS2 具名层占位符解析（单一 `layers` 状态表、`resolve_slice_tokens` 等长解析、`resolve_stage_stream(frozen_fams)` 整实体/空批剔除、`clone()` 分支快照） |
 | `tool/lng.py` | lng 编解码 + CCS 解析（`parse_ccs` / `parse_ccs_both`）+ **文本体例规则**（`fix_tail` / `normalize_zh`）+ 去说话人包裹 |
-| `tool/writer.py` | **结构写盘器**：还原插入 / 删格 / 名字框同步 / 借用语音删除 / 跨块清槽与 `bg01→ev` 防遮挡守卫 → ws2 字节。其文件内偏移 `fix` 列表覆盖 `0x06`、`0f` 条目内的 `06`、**`01` 的 `a`（指令内 +8）与 `b`（+12）** |
+| `tool/writer.py` | **结构写盘器**：还原插入 / 删格 / 名字框同步 / 借用语音删除 / 按需差量对账（`_align_expect`：仅清注入残留、同族在屏 No-Op、仅补缺失族、双不变式硬断言）/ 跨块清槽与 `bg01→ev` 防遮挡守卫（置于 `remap` 之后）/ 控制流分支快照隔离 / `0x0e` 紧邻 `0x0f` 的 stage 前移 → ws2 字节。其文件内偏移 `fix` 列表覆盖 `0x06`、`0f` 条目内的 `06`、**`01` 的 `a`（指令内 +8）与 `b`（+12）** |
 | `tool/script_bugfix.py` | **官方脚本定点修补原语**：读取 `resource/script_bugfixes.json`，按解码态唯一锚点替换并重定基全脚本绝对偏移（`0x01.a/b`、`0x02`、`0x06`、`0x0f` 条目内 `0x06`），提供消费端与验收闸共用的校验函数 |
 | `tool/textplan.py` | **表 → 写盘计划**：逐格处置展开、尾标记、名字框、随行演出（原在写盘器里） |
 | `tool/rename_map.py` | 资源**改名表**（原版名 → 本补丁名） |
@@ -155,7 +156,7 @@ AdvHD ≥1.9 有官方**语言包**机制：游戏目录下以 locale 命名的�
 表是准据 —— **要改某一格，改表**（不存在独立的 lng/结构写盘入口；文本体例规则 `fix_tail` / `normalize_zh` 在 `tool/lng.py`）。
 - 原理：原始槽位 `k` = ws2 里 `14` 与 `0f` 条目按指令序编号；表的 `items` 给出每格显示什么 + `insert`（`at_k`/`src_rows`）+ `drop`；结构先落（复用 `tool.writer.rebuild`，含跳转回写），lng 按**最终槽位序**逐个取文本。
 - **指令排布照抄 Steam**：相邻的 `15`（`SetDisplayName`）**一律原样保留**（不得折叠），`drop` **删整格**（`14` + 它的设名 `15` + 清框 `15`，带「不改动任何存活格名字框」的守卫）—— 口径与守卫见 [file-formats.md](file-formats.md)「0x15」与 [wsc_to_ws2_conversion.md](wsc_to_ws2_conversion.md) [file-formats.md](file-formats.md)「字符串池」.11。
-- **随行画面演出一起补**（演出专项评审的洞 1/洞 2）：`insert` 行补该行的**随行区间**、覆盖层登记的格补「**该说话人最后一次出图 → 本行**」，两者都用同一个转换器转出（坐标与改名一致）。表与判据见 [resource/README.md](../resource/README.md)「original_stage.json / text_map_stage.json」，生成器 `script/build_original_stage.py`（写盘阶段，`apply_text_map` 之前）。
+- **随行画面演出一起补**（演出专项评审的洞 1/洞 2）：`insert` 行补该行的**随行区间**、覆盖层登记的格补「**该说话人最后一次出图 → 本行**」，两者都用同一个转换器转出（坐标与改名一致）；`build_original_stage.py` 只写真实增量演出和精简目标快照（`[{"bit","fam","pna","x"}]`）。写盘器按快照做最小扰动差量对账，接缝通过 `resolve_stage_stream(..., frozen_fams=宿主本句原生族)` 保护原生格与 `0xc9` 口型动画。`CCA0030_EN` 的 `k=414..425` 宿主单槽轮换段落 `st03@0.0` 与注入槽的碰撞做定点治理：插入行 409 的 `TCSH` 由 `portrait_position_overrides.json` 的 `when_row: 409` 放到右侧 `400` 与宿主 `st03` 分开（`275` 时两人立绘仍会视觉重叠），接缝 415 的目标快照只保留宿主原生 `TCST` 以清掉注入残留槽（`build_original_stage.py` 的 `_SEAM_EXPECT_FAMILY_ONLY`）。表与判据见 [resource/README.md](../resource/README.md)「original_stage.json / text_map_stage.json」，生成器 `script/build_original_stage.py`（写盘阶段，`apply_text_map` 之前）。
 - 逐脚本断言 `lng 条数 == 14 条数 + Σ(0f 条目数)`，并与表的 `n_final` 相等。
 - 校验：`script/verify_text_map.py`（哨兵**七条**）＋ `script/final_verification.py`（全量验收）＋ 逐格内容比对；产出与表逐脚本相等。
 - 试跑可加 `--rio <副本路径>`（不动 `asset/`）。**结构写盘器（`tool/writer.py`）的三处硬要求**：

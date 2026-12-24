@@ -70,13 +70,6 @@ def fix_trailer(raw, decoded=None, counts=None):
     return raw[:-TRAILER_LEN] + struct.pack('<II', counts[0], counts[1])
 
 
-def _walk(decoded):
-    """[(指令结束偏移, (opcode, fields))] —— 供 seam_clear 用。"""
-    from tool import ws2disasm
-    return [(x.offset + x.size, (x.opcode, x.fields))
-            for x in ws2disasm.disassemble(decoded)]
-
-
 def seam_clear(decoded, want_slots):
     """在**末尾那句对话之后**补 `64 00 | 37 <stNN>... | 65 (0.5s, mode=0)`，返回新解码流（无需则原样返回）。
 
@@ -87,11 +80,18 @@ def seam_clear(decoded, want_slots):
     `script_bugfix.rebase_script()` 保证若尾段含文件内绝对偏移也能安全重定基。
     """
     from tool import script_bugfix, ws2disasm
+    from tool import portrait_map as PM
     ins_list = ws2disasm.disassemble(decoded)
     on, snap, last_idx = set(), set(), None
     for idx, x in enumerate(ins_list):
-        if x.opcode == 0x39:
-            on.add((x.fields.get('name') or '').lower())
+        if x.opcode == 0x34:
+            nm = (PM._raw_slot(x) or '').lower()
+            if nm:
+                on.add(nm)
+        elif x.opcode == 0x39:
+            nm = (x.fields.get('name') or '').lower()
+            if nm:
+                on.add(nm)
         elif x.opcode == 0x37:
             nm = (x.fields.get('name') or '').lower()
             on.clear() if nm == '*' else on.discard(nm)

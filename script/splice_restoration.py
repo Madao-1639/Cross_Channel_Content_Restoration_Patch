@@ -33,7 +33,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from tool import archprobe, arcbuild, cgunlock, rename_map as RN, ws2, ws2disasm, wsc  # noqa: E402
+from tool import archprobe, arcbuild, cgunlock, portrait_map as PM, rename_map as RN, ws2, ws2disasm, wsc  # noqa: E402
 from tool.wsc2ws2 import ConvertOptions, convert_range  # noqa: E402
 
 if hasattr(sys.stdout, 'buffer'):
@@ -396,11 +396,25 @@ def main():
                 raise SystemExit('%s 末句之后找不到 ff' % stem)
         else:
             end = wdl[sc['hi']].offset + wdl[sc['hi']].size
+        # 立绘位号占位符：发等长 token（sqNN/sdNN），解析时按宿主前缀真实层状态 +
+        # 原版切片起点前的位号族表展开（见 tool/portrait_map.py）
         opts = ConvertOptions(slice_mode=True, pool_start=sc['keep'], rename_map=rename,
-                              available=inventory, pna_layers=pna_layers)
+                              available=inventory, pna_layers=pna_layers,
+                              slot_context=win,
+                              symbolic_clear_style='bit')
         src_raw = (WSC_DIR / (stem + '.WSC')).read_bytes()
         slice_plain, rep = convert_range(src_raw, stem, opts,
                                          start_offset=start, end_offset=end)
+        _pst = PM.PortraitResolverState(
+            bound=PM.host_bound_from_plain(ws2.decode(bytes(prefix) + groups_enc)),
+            srcfam=PM.slot_families_before(win, start))
+        _resolved = PM.resolve_slice_tokens(slice_plain, _pst)
+        if len(_resolved) != len(slice_plain):
+            raise SystemExit('%s 切片占位符解析改变长度 %d -> %d（会破坏切片内绝对偏移）'
+                             % (host, len(slice_plain), len(_resolved)))
+        if _pst.warnings:
+            raise SystemExit('%s 切片占位符解析告警：%s' % (host, _pst.warnings[:5]))
+        slice_plain = _resolved
         if rep['exit'] is not None:
             raise SystemExit('%s 切片不应产生出口' % host)
         n_slice_dlg = rep['dialogues']

@@ -25,8 +25,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from tool import (arcbuild, layers, lng as lngmod, textplan as TP, writer,  # noqa: E402
-                 ws2, wsc, wsc2ws2, ws2disasm)
+from tool import (archprobe, arcbuild, layers, lng as lngmod,  # noqa: E402
+                 portrait_map as PM, textplan as TP, writer, ws2, wsc,
+                 wsc2ws2, ws2disasm)
 
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8')
@@ -42,6 +43,7 @@ def main():
     args = ap.parse_args()
     rio = Path(args.rio)
     members = {n.decode('utf-16-le').upper(): d for n, d in arcbuild.read_raw(rio)}
+    pna_layers = archprobe.load_pna_layers()
     newdata, nscript, nins, ndrop = {}, 0, 0, 0
     n_skipped = []
     for stem, sc in sorted(TP.TM.items()):
@@ -100,9 +102,21 @@ def main():
                     continue
                 if r not in _voiced and _cv.get(k):
                     del2e.add(_cv[k])
+        _cell_stage = {int(k): bytes.fromhex(TP.OS.get(sc['ccs'], {}).get(str(row), ''))
+                       for k, row in (TP.STAGEMAP.get(stem) or {}).items()}
+        _cell_stage = {k: v for k, v in _cell_stage.items() if v}
+        _seam_stage = {int(k): bytes.fromhex(h)
+                       for k, h in (TP.OS.get('_seam', {}).get(stem) or {}).items()
+                       if h}
+        _seam_expect = {int(k): list(v) for k, v in
+                        (TP.OS.get('_seam_expect', {}).get(stem) or {}).items()}
+        _insert_expect = {int(k): v for k, v in
+                          (TP.OS.get('_insert_expect', {}).get(stem) or {}).items()}
         new2 = writer.rebuild(raw2d, ins, plan, drops, vcs, del2e, plan2e, stages,
-                           {int(k): bytes.fromhex(TP.OS.get(sc['ccs'], {}).get(str(row), ''))
-                            for k, row in (TP.STAGEMAP.get(stem) or {}).items()})
+                              _cell_stage or None, cell_expect=_seam_expect or None,
+                              insert_expect=_insert_expect or None,
+                              pna_layers=pna_layers,
+                              seam_stage=_seam_stage or None)
         newL, kinds = TP.build_lng(ins, plan, drops, texts)
         TP.check_tails(stem, newL, kinds)               # 结构断言：对话格必须有尾、选项格必须没有
         back = ws2disasm.disassemble(ws2.decode(ws2.encode(new2)))
@@ -120,13 +134,28 @@ def main():
         # 必须在 encode 之后按最终流改写：插删格后不改，引擎就按旧消息数分配位图、写位越界（实机 0xc0000374）
         # 接缝补清：还原到最后一句后，原版在该处清了立绘，而我们的尾段取自 Steam 原档（它不需要清）
         _wf = Path('resource/corpus/wsc') / ((stem[:-3] if stem.upper().endswith('_EN') else stem) + '.WSC')
-        if _wf.exists():                      # 分支脚本（CCD1001A…）没有同名语料 ⇒ 跳过本步
+        # 仅当该脚本确实在**末句位置**发生过还原插入/切分/删格时才补末尾清槽：
+        # 否则纯原生脚本（只有文本被汉化替换）的结尾也可能满足「末句与源最后一句文本相同」，
+        # 被误加一段原生不存在的 `37` 批次。
+        _last_slot = sc.get('n_steam', 0) - 1
+        _touches_end = any(_at >= _last_slot for _at in inserts)
+        if not _touches_end:
+            for _it in sc['items']:
+                if _it.get('op') in ('insert', 'split', 'drop'):
+                    _kk = _it.get('at_k', _it.get('k'))
+                    if isinstance(_kk, int) and _kk >= _last_slot:
+                        _touches_end = True
+                        break
+        if _touches_end and _wf.exists():      # 分支脚本（CCD1001A…）没有同名语料 ⇒ 跳过本步
             _src = wsc.disassemble(_wf.read_bytes())
             _sl = [x for x in _src if x.opcode in (0x41, 0x42)]
             if _sl and _last_dlg_matches(new2, _sl[-1]):
-                _need = {s for (o, s) in wsc2ws2.hide_slots(_src).items() if o > _sl[-1].offset}
-                if _need:
-                    new2 = ws2.seam_clear(new2, _need)
+                _fams = {a[2] for o, a in PM.effective_clear_actions(_src).items()
+                         if o > _sl[-1].offset}
+                if _fams:
+                    _need = PM.seam_clear_slots(new2, _fams)
+                    if _need:
+                        new2 = ws2.seam_clear(new2, _need)
         newdata[wk] = ws2.fix_trailer(ws2.encode(new2), counts=(n14, n0f))
         newdata[lk] = lngmod.encode_lng(newL)
         nins += sum(len(v) for v in inserts.values())

@@ -13,19 +13,19 @@
 |---|---|---|
 | `text_map.json` | **文本映射表**（写盘的唯一依据） | `apply_text_map` / `verify_text_map*` / `check_reset_state` |
 | `text_map_vc.json` | 逐格**覆盖**：名字框 / 删借用语音 | `apply_text_map` |
-| `text_map_stage.json` | 演出覆盖层（洞 2，手工 30 格） | `apply_text_map` / `build_original_stage` / `tool.writer` |
-| `text_map_stage_verdicts.jsonl` | 上表的**来源台账**（30 行，写盘不读） | （无消费者，纯溯源） |
+| `text_map_stage.json` | 演出覆盖层（洞 2，手工 8 格） | `apply_text_map` / `build_original_stage` / `tool.writer` |
+| `text_map_stage_verdicts.jsonl` | 上表的**来源台账**（8 行，写盘不读） | （无消费者，纯溯源） |
 | `script_bugfixes.json` | 官方 Steam 脚本**槽名笔误**定点修补表（3 条） | `tool.script_bugfix` / `apply_script_bugfixes` / `final_verification` |
 | `scene_slices.json` | 还原场景的**插入范围**（11 场景 + 1 截头宿主） | `splice_restoration` / `build_cg_map` / `check_reset_state` |
 | `cg_map.json` | 事件 CG 的**改名**映射（36 改名 / 37 全量） | `rename_map` / `build_restored_cgs` / `build_cg_map` / `renumber_evcc9xxx` |
 | `speaker_map.json` | 角色名称 + 语音通道 + 立绘前缀（**唯一来源**，90 条） | `build_nametable` / `wsc2ws2` / `speaker` / `tool.writer` / `final_verification` |
 | `AdvHDLang_zh.json` | 语言包 DLL 的**启动设置界面中文串**（2052，56 条） | `build_lang_dll` / `final_verification.check_lang_dll_strings` |
 | `AdvHDLang.orig.dll` | Steam 原版 `AdvHDLang.dll`（串表 ID 集合与 manifest 的**基线**） | `build_lang_dll` / `final_verification` |
-| `original_stage.json` | 洞 1：插入行的**随行画面演出**（派生，237 脚本） | `apply_text_map` / `build_original_stage` |
+| `original_stage.json` | 洞 1：插入行增量演出 + 接缝增量字节 + 对齐点目标快照（派生） | `apply_text_map` / `build_original_stage` |
 | `original_audio.json` | 逐行**原版演出属性**（语音 / SE，237 脚本） | `apply_text_map` / `build_original_stage` |
 | `voice_plan.json` | **补挂语音**计划（27 脚本；键 = 表的 `k`） | `apply_text_map` / `import_missing_voices` |
 | `position_overrides.json` | 立绘 x 覆盖表（33 条；不符合 `steam_x()` 的关系） | `wsc2ws2` |
-| `portrait_position_overrides.json` | 场景级立绘位置覆盖（手工，1 条） | `wsc2ws2` |
+| `portrait_position_overrides.json` | 场景级立绘位置覆盖（手工，2 条；支持 `when_row`） | `wsc2ws2` / `build_original_stage` |
 | `original_scope.json` | 原版内容覆盖的**剧本范围**（边界定义） | （无代码消费者） |
 | `graphic_overrides/` | **图片汉化**替换清单 + 图（3 张） | `apply_graphic_overrides` |
 | `SysGraphic/` | **UI 图层汉化**替换图库（`<pna 名>/L<图层下标>.png`） | `apply_sysgraphic` |
@@ -82,26 +82,28 @@
 
 ### `text_map_stage.json` / `text_map_stage_verdicts.jsonl` —— 演出覆盖（洞 2）
 
-`text_map_stage.json` = `{脚本: {槽位k: 原版源行}}`（`_说明` 键为自述）—— 登记「**台词取自原版、但 Steam 骨架没把说话人的立绘摆在屏上**」的格，共 **30 格 / 14 个脚本**。
+`text_map_stage.json` = `{脚本: {槽位k: 原版源行}}`（`_说明` 键为自述）—— 登记「**台词取自原版、但 Steam 骨架没把说话人的立绘摆在屏上**」的格，共 **8 格 / 5 个脚本**。
 
-`text_map_stage_verdicts.jsonl` = 它的**来源台账**（30 行，逐行与那 30 条一一对应，实测 0 处不符）：
+`text_map_stage_verdicts.jsonl` = 它的**来源台账**（8 行，逐行与那 8 条一一对应，实测 0 处不符）：
 
 | 字段 | 含义 |
 |---|---|
 | `stem` / `k` / `row` | 脚本 / 槽位 `k` / 原版源行号 —— 即上表的键值对 |
-| `verdict` | `skeleton-issue`（21）／`skeleton-issue-empty`（9，清层句柄修正后该格变空屏的变体） |
+| `verdict` | `skeleton-issue`（2）／`skeleton-issue-empty`（6，清层句柄修正后该格变空屏的变体） |
 | `why` | 裁定理由 |
-| `source` | 判定来源：`agent_c`（8）／`r30-corrected-addition`（13）／`r30-corrected-empty`（9） |
-| `orig_chars` / `prod_chars` / `speaker_code` | 原版 / 产物在该行**在屏的角色**与该行说话人 —— 仅 22 行带 |
+| `source` | 判定来源：`agent_c`（1）／`r30-corrected-addition`（1）／`r30-corrected-empty`（6） |
+| `orig_chars` / `prod_chars` / `speaker_code` | 原版 / 产物在该行**在屏的角色**与该行说话人 —— 仅 1 行带 |
 | `fin` | 该脚本的最终槽位数（定位用） |
 
 ⚠️ 台账**不参与写盘**（没有任何代码读它）；要改演出请改 `text_map_stage.json`。
+
+洞 2 的 stage 默认只取该行说话人最后一条 `48`（`curated_span`）；若原版该行演出包含同场其他立绘的位置调整/显隐（如 `CCA0027` row89 的友贵+美希同框：`a1` 把友贵移到 425、美希移到 50），`build_original_stage.py` 对登记在 `_FULL_PORTRAIT_STAGE` 的行改用「上一句结束→本句开始」完整区间并按 `_portrait_only` 过滤，避免只补说话人造成同场立绘画重叠/位置错误；对原版当前可见状态包含多角色且 Steam 骨架缺失其中立绘的行（如 `CCC0026` row24），由 `_FULL_STATE_STAGE` 按精简可见快照整态生成。
 
 ### `original_stage.json` / `original_audio.json` —— 插入行的随行演出
 
 `text_map.json` 的 `insert` 若只发 `15+14(+2e)`，**原版随行的画面与声音演出就会漏** ⇒「有台词、画面却是空屏或别人」。两张表补上：
 
-- **`original_stage.json`**（画面）—— `{CCS名: {原版行号: 十六进制字节}}`。对每个插入行的 **随行区间**（上一句结束 → 本句开始）跑 `tool.wsc2ws2.convert_range` —— **与就地插入同一套转换器**，所以坐标适配（`steam_x()`）、PNA/CG 改名、`39` 帧号形态全部一致；只留**演出**（画面 `33/34/37/39/66`、音 `1e/1f/0b/28`、等待 `11/12`），**剔掉**文本/语音/选项/跳转。生成：`script/build_original_stage.py`（写盘阶段，`apply_text_map` 之前）。
+- **`original_stage.json`**（画面）—— 顶层 `{CCS名: {原版行号: 十六进制字节}}`（当前 26 脚本 / 205 行，只含有实际随行区间的行）；另含三个下划线键：`_seam`（241 处接缝中仅 36 处有真实立绘事件的增量字节）、`_seam_expect`（241 处对齐点全部无条件的目标快照）、`_insert_expect`（86 脚本 / 1097 个插入格的目标快照）。对每个插入行的 **随行区间**（上一句结束 → 本句开始）跑 `tool.wsc2ws2.convert_range` —— **与就地插入同一套转换器**，所以坐标适配（`steam_x()` / 场景级覆盖）、PNA/CG 改名、`39` 帧号形态全部一致；只留**演出**（画面 `33/34/37/39/66`、音 `1e/1f/0b/28`、等待 `11/12`），**剔掉**文本/语音/选项/跳转。立绘槽位在此是 `portrait_map` 的占位符（`sqNN`/`sxN<族>`/`smN<族>`），由 `tool/writer.py` 在写盘期按宿主实时图层状态解析成真实 `stNN`。目标快照为 `[{"bit": 原版位号, "fam": 族, "pna": 目标PNA, "x": Steam x}]`，写盘器 `_align_expect` 据此做最小扰动差量对账。生成：`script/build_original_stage.py`（写盘阶段，`apply_text_map` 之前）。
 - **`original_audio.json`**（声音）—— 原版**每行**的语音/SE 属性。正文取自原版的格，若该行 **原版没有配音**，就删掉格上的 `2e`（Steam 把原版的旁白改写成台词并配了音，正文换回原版后那声音就成了别人的）。⚠️ **只做行级演出属性**；立绘/BGM/计时器/跳转等**跟随 Steam**。生成：`script/gen/build_original_audio.py`。
 
 ### 洞 2 的区间算法与洞 1 不同
@@ -110,23 +112,14 @@
 **只取那一条 `48`、不取「它到本行」的整段**：整段里夹着原版十几行的等待与别的演出，照搬会把它们全挤到本格之前、打乱节奏。
 
 > 三个共同点：① 只保留**演出**，文本/语音/选项/跳转由写盘器另行处理；
-> ② 立绘槽位判定（`portrait_slots`）必须用**整脚本**的指令流（`ConvertOptions.slot_context`）——
-> 只看切片那几条会把「同框第二张」判成主槽；
+> ② 立绘位号的可见性状态机（`portrait_map`）必须用**整脚本**的指令流（`ConvertOptions.slot_context`）——
+> 只看切片那几条判不出位号此前绑定/显隐与「装入即隐藏」取消；真实 `stNN` 由插入宿主时的图层状态解析；
 > 目标资源不存在的**不发射**（`emit_portrait_block` 的防御），绝不产出悬空引用。
-> ③ **立绘槽位要与骨架对齐**（否则同一角色两个槽同屏 = 重叠）：
->   - **沿用骨架的槽**，但**只在骨架对该角色只用唯一槽时**才沿用（`family_slots`；多槽/骨架没有
->     该角色时**不猜**——「最常用」之类是无根据的启发式）；
->   - 其余情况由写盘器 `fix_injected_slots()` 在**流式重建**时补「**换槽前先清另一个槽**」
->     （同族此刻还绑在别的槽上就先发 `37 <那个槽>`）。实测 `CCA0015` 見里被骨架摆在 `st07`
->     而注入落 `st03` ⇒ 两个見里同屏；用这两条后撞车从 19 处降到 **0**。
->   - 清槽必须**跨块**：注入块摆的立绘可能一直挂到**后面某个骨架 `34` 才改绑同族**（此时才撞车）
->     —— 所以重建时**不只处理注入块内部的 `34`，骨架自己的 `34` 也要清「注入来源」的同族旧槽**
->     （`bound` + `inj` 两个状态：只有**注入块摆的**槽才会被清）。实测 `CCA0030` 見里：洞 2 注入落
->     `st05`、骨架随后改绑 `st03`、`st05` 那张一直没撤 ⇒ 两个見里同屏（这正是「从某句起立绘不再
->     消失、且不切换」的成因）。
->     ⚠️ **只清注入来源**：骨架原生的同族双槽（`backup` 全库 6 处，如 `CCA0002` 的 `st01+st03`）
->     是原生行为，**一律不动**。
-
+> ③ **立绘槽位按真实图层状态解析（精确，不用角色/唯一槽启发式）**：
+>   - `tool/portrait_map.py` 用单一 `layers={槽: LayerInfo}` 状态表把原版 `48/49/a1/46` 的状态机转成占位符；`tool/writer.py` 流式重建时维护来源（`native`/`inj`）、本格原生标记与 `srcmap`/`owner`；
+>   - `34 sqNN` 复用该位号已占槽，否则沿用宿主同族槽，否则在保持原版位号升序的空闲 `stNN` 中分配；`37` 按原版隐藏事件清宿主当前承该内容的槽；
+>   - 插入行/接缝先发增量 stage 字节（`resolve_stage_stream`），再由 `_align_expect` 按精简目标快照做差量对账：只清注入残留槽、保护宿主原生槽（含 `native_this_cell`/`c9`）、已在屏同族 No-Op、仅补缺失族（合并同一批、双不变式硬断言）。
+>   - 接缝解析传入本句宿主刚原生绑定的族 `frozen_fams`，整实体跳过同族 `34/39/46/37` 并丢弃空壳批次。
 ### `script_bugfixes.json` —— 官方 Steam 脚本槽名笔误修补表
 
 登记 Steam 原档自身的脚本槽名笔误（解码态 `before_hex` / `after_hex` 唯一锚点，3 条：`CCA0030_EN` 开场 `33 bg0*1*` → `bg01`、`CCA0030_EN` 倒计时 `*1*` 拍 `37 02` → `bg02`、`CCA0027_EN` `37 06` → `st06`）。由 `tool/script_bugfix.py` 执行锚点替换与全脚本绝对偏移重定基（`0x01.a/b`、`0x02`、`0x06`、`0x0f` 条目内 `0x06`），`script/apply_script_bugfixes.py` 幂等落盘，`final_verification.check_script_bugfixes()` 逐条回读并断言全库 363 个脚本 0 处非法槽名。
@@ -183,7 +176,7 @@
 两张都由 `tool/wsc2ws2.py` 消费，**优先级高于**它的启发式 `steam_x()`：
 
 - `position_overrides.json`（33 条）= 逐条记录**不符合 `steam_x()`** 的 `(源脚本, 源行, 角色) -> Steam x`；
-- `portrait_position_overrides.json`（1 条）= **手工**维护的场景级覆盖，修正 `steam_x()` 处理不了的（如还原场景里 `x==0` 是贴左缘），**优先级更高**。
+- `portrait_position_overrides.json`（2 条）= **手工**维护的场景级覆盖，修正 `steam_x()` 处理不了的（如还原场景里 `x==0` 是贴左缘、宿主单槽轮换下需要分离开的双人位置）；规则字段 `script` / `char` / `when_x` / `when_row` 均可选匹配，**优先级更高**。
 
 ⚠️ `steam_x()` 只是**单调启发式、未获真值验证**（94.7% 那条是**自指一致率**，配对错就无意义）；精确复现须按**对白内容**对齐两侧帧，**尚未做**。详见 [wsc_to_ws2_conversion.md](../doc/wsc_to_ws2_conversion.md)「位置映射」。
 ⚠️ 生成这两张表的标定脚本已随判定链清理而**删除** ⇒ 它们是**已定稿的输入**；要重标定须先重建锚点。
