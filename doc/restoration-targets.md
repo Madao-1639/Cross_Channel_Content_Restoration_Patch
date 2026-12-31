@@ -4,25 +4,24 @@
 
 ## 资源维度
 
-### 事件 CG（PNG）
+### 事件 CG 与画廊（PNG / PNA）
 
 | 资源类型 | 数量 | 命名 | 存储位置 |
 |---|---:|---|---|
-| H 场景事件 CG | 36 | `EVCC9XXX[变体]` | `Chip2.arc` |
-| 并入的原版系统图（原 `SGCC0020`） | 1 | `EVCC9004` | `Chip2.arc` |
-| Steam 原有 CG / 背景 / 立绘 | 不改动 | 原名 | Chip2 / Chip1 / Graphic |
+| H 场景事件 CG | 36 | `EVCC9XXX[变体]` | `PChip.arc` |
+| 并入的原版系统图（原 `SGCC0020`） | 1 | `EVCC9004` | `PChip.arc` |
+| 10 页 H-CG 画廊扩展图素 | 1 | `SYS_GalleryCgH.pna`（35 图层） | `PChip.arc` |
+| Steam 原有 CG / 背景 / 立绘 | 不改动 | 原名 | 原版归档（0 触碰） |
 
-37 个文件 → **19 个编号 `EVCC9000`–`EVCC9018`**（同一张 CG 的差分共用一个编号）。命名规则与依据见 [pna-resources.md](pna-resources.md)；对照用 `python script/renumber_evcc9xxx.py --check`。
-
-**关键约束**：引擎对 `Chip2.arc` 的 CG 实施前缀白名单，只加载 `EVCC` 开头的文件，`CN_` 前缀会被**静默忽略**（不报错、不加载）。`9XXX` 编号段未被 Steam 原版占用，零冲突。
+37 张还原 CG 全部通过 `resource/gallery_h_cgs.json` 纳入 10 页画廊（Page 10 整页 16 组 34 张，隔离旗标 `A'=1600..1615` / `B'=1650..1683`；3 张原版缺失差分 `EVCC9006B` / `EVCC9007B` / `EVCC9004` 并入 Steam 原有组 35 / 37 / 114，隔离旗标 `B'=1684..1686`）。`CG_ACHIEVEMENT.WS2` 与 Steam 原版旗标域（`1120..1509`）保持完全隔离。
 
 ### 语音
 
-`Voice.arc` 在 Steam 原档（15,144 条 OGG）基础上补入缺失的原版录音：由 `script/import_missing_voices.py` 从原版游戏的老式归档 `Voice.arc` 取 OGG，统一重采样 48 kHz 对齐语料。原版录音**不带** `.soundlevel`（Steam 侧才带逐段音量包络），其中 967 条补入录音的包络由 `resource/carried_soundlevel.json` 提供；其余补入录音本来就没有包络，照常播放 —— **不凭空造包络**。
+增量原版语音（1,558 条统一重采样 48000 Hz OGG）与 967 条 `.soundlevel` 侧车（`resource/carried_soundlevel.json`）独立存放在 `PVoice.arc`，由根层 `Script.arc` 的 `p_arc_routes.lua` 路由加载，不触碰 Steam 原版 `Voice.arc`。
 
 ### 背景与特效
 
-无新增 —— 还原区间引用的背景/蒙版在 Steam 原档中已存在。
+Steam 缺失的 4 张原版转场蒙版（`EFMSK_03/09/11/21.PNG`）由 `script/build_missing_masks.py` 从原版 `Chip.arc` 的 `.MSK` 解码并放大至 1280×720，独立存放在 `PGraphic.arc`，由 `p_arc_routes.lua` 路由加载。
 
 ## 调用链维度
 
@@ -82,8 +81,8 @@ Steam 与原版同名图片（`EVCC*`）逐对比较：**没有任何一例被�
 
 - ❌ 不替换 Steam 原有资源（同名冲突一律改名隔离）
 - ❌ 不合并 PNA（layer_id 是纯位置量，两版语义不通用）
-- ❌ 不修改成就系统
-- ❌ 不为还原场景的 CG 扩 `CG_PAGE`（属「新增内容不登记」：还原 CG 用原版编号，鉴赏表里没有它们，缩略图不进列表）。**同时也不为它们写解锁旗标** —— 两套编号体系互不通用，写进去只会点亮别的格子、把 CG 计数成就推高（判据见 [call-chain.md](call-chain.md)「解锁指令的保留」，闸：`script/audit/audit_cg_unlock.py`）
+- ❌ 不修改成就系统（`CG_ACHIEVEMENT.WS2` 逐字节保持 Steam 原版；H-CG 画廊解锁全部使用 `1600..1686` 隔离域，严禁触碰 Steam `1120..1509` 域）
+- ❌ 暂不恢复原版 14 个 H 场景回想（保留 Steam 原有 9 个全年龄后日谈回想）
 - ❌ 不重新翻译主线（复用已有译文）
 - ❌ 不整包采用第三方的 `SysGraphic.arc`（基线取 Steam 原版，只按图层换入自制汉化图）
 
@@ -128,9 +127,9 @@ Steam **整段删除 + 整段新写**：`k=31–79`（49 格）是自成一体�
 
 ### 发布
 
-- **许可证与致谢随物分发**：`LICENSE` / `CREDITS.md` / `DISCLAIMER.md` / `resource/fonts/sourcehan_subset/OFL.txt` 目前只在仓库根，**未打进 `payload/` 与安装器** —— GPL-2.0 与 SIL OFL 1.1 都要求许可证随分发物提供给接收者。需在 `script/generate_payload.py` / `script/pack.sh` / `tool/install.py` 三处接线（落点与展示方式未定）。
+- **许可证与致谢随物分发**：已接入 `script/pack.sh`，组装发布包时自动将 `LICENSE` / `CREDITS.md` / `DISCLAIMER.md` / `OFL.txt` 放入 `zh-CN/` 目录随包分发。
 - **字体 Reserved Font Name**：子集被 OFL 视为 Modified Version，而族名仍为 `Source Han Sans SC Medium/Bold`（保留名 `Source`）—— 待定处置：改族名（需同步 `fix_font_names.py` / `LegacyGame_utf8.lua` / `final_verification.check_font_names()`）或向 Adobe 取书面许可。
-- **安装器/卸载链路的实机验证**：`payload/` 已按当前 `asset/` 生成并回读校验（`generate_payload.py` 重放结果与 `asset/` 逐归档一致），`releases/` 的 exe 不是当前 `payload/` 的产物 ⇒ **发布前须 `bash script/pack.sh` 重新打包**。⚠️ 但已有实机通关走的是**直接把 `asset/` 覆盖进游戏目录** ⇒ 走安装器安装（安装前备份、安装后哈希校验、卸载恢复）仍待在干净环境实机跑一遍（判据见 [acceptance-criteria.md](acceptance-criteria.md)「发布标准」）。
+- **纯解压版与 10 页画廊实机验证**：待在干净 Steam 游戏目录直接解压覆盖后实机验收外挂加载（`PChip`/`PGraphic`/`PVoice` + 叠加 `patch.arc`）、`CCB2013` 全原版开场与 Page 10 画廊浏览/翻页/解锁。
 
 ### 已裁定：保持现状（非待办，缺证据）
 

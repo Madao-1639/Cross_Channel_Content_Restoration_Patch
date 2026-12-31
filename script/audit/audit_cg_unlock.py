@@ -94,17 +94,106 @@ def ach_calls(raw, name='?'):
                and str(i.fields.get('name')) == cgunlock.ACH_NAME.decode('ascii'))
 
 
-def page_entries(steam):
+def page_entries(arc_dict, b_lo=cgunlock.B_LO, b_hi=cgunlock.B_HI):
     """`CG_PAGE` 的条目表 → `{B: 缩略图名（大写）}`。"""
     pend, out = [], {}
-    for i in ws2disasm.disassemble(ws2.decode(steam[PAGE])):
+    for i in ws2disasm.disassemble(ws2.decode(arc_dict[PAGE])):
         if (i.opcode == 0x01 and i.fields.get('mode') == 2
                 and i.fields.get('value') == 1.0
-                and cgunlock.B_LO <= i.fields.get('id', 0) <= cgunlock.B_HI):
+                and b_lo <= i.fields.get('id', 0) <= b_hi):
             pend.append(i.fields['id'])
         elif i.opcode == 0x1c and i.fields.get('name') == 'openCgBrowser' and pend:
             out[pend.pop()] = str(i.fields.get('name2')).upper()
     return out
+
+
+def check_h_gallery_isolation(steam, patch, wrote_p, fails):
+    """第三组：H-CG 扩展画廊隔离域守卫（`resource/gallery_h_cgs.json`）。
+
+      * `CG_ACHIEVEMENT.WS2` 必须与 Steam 原版逐字节一致（成就计数 0 触碰）；
+      * 产物 `CG_PAGE.WS2` 含全部 37 条隔离域 `B'`（1650..1686）且全部有剧情脚本写入者（0 死格）；
+      * 每个 `EVCC9XXX` 显示点后紧跟的 `0x0b` 必须严格等于表声明的隔离域旗标，绝不允许落入 Steam 域（1120..1509）
+        或跟随 `0x04 CG_ACHIEVEMENT`。
+    """
+    print('\n【第三组】H-CG 扩展画廊隔离域守卫')
+    spec_path = ROOT / 'resource' / 'gallery_h_cgs.json'
+    if not spec_path.exists():
+        fails.append('缺少 resource/gallery_h_cgs.json')
+        return
+    spec = json.loads(spec_path.read_text(encoding='utf-8'))
+    a_lo, a_hi = spec['a_range']
+    b_lo, b_hi = spec['b_range']
+
+    if patch.get('CG_ACHIEVEMENT.WS2') != steam.get('CG_ACHIEVEMENT.WS2'):
+        fails.append('CG_ACHIEVEMENT.WS2 被修改（严禁改动 Steam 成就计数脚本）')
+    else:
+        print('   5a CG_ACHIEVEMENT.WS2 与 Steam 原版逐字节一致 ✅')
+
+    want_b_to_file = {}
+    want_file_to_flags = {}
+    for g in spec['page10_groups']:
+        fa = g['flag_a']
+        for v in g['variants']:
+            fn = v['file'].upper()
+            fb = v['flag_b']
+            want_b_to_file[fb] = fn
+            fids = [fa, fb] + list(v.get('extra_flags') or [])
+            want_file_to_flags[fn] = set(fids)
+    for mv in spec['merged_variants']:
+        fn = mv['file'].upper()
+        fb = mv['flag_b']
+        want_b_to_file[fb] = fn
+        want_file_to_flags[fn] = {fb}
+
+    got_h_page = page_entries(patch, b_lo=b_lo, b_hi=b_hi)
+    if got_h_page != want_b_to_file:
+        miss = sorted(set(want_b_to_file) - set(got_h_page))
+        extra = sorted(set(got_h_page) - set(want_b_to_file))
+        fails.append('CG_PAGE.WS2 隔离域条目不符：缺 %s / 多 %s' % (miss[:5], extra[:5]))
+    else:
+        print('   5b CG_PAGE.WS2 隔离域 B\'=%d..%d 全部 %d 条目精确匹配 ✅'
+              % (b_lo, b_hi, len(got_h_page)))
+
+    dead_h = sorted(b for b in want_b_to_file if b not in wrote_p)
+    dead_a = sorted(g['flag_a'] for g in spec['page10_groups'] if g['flag_a'] not in wrote_p)
+    if dead_h or dead_a:
+        fails.append('H-CG 画廊存在无写入者的死格：A\'=%s B\'=%s' % (dead_a, dead_h))
+    else:
+        print('   5c 16 个组旗标 A\'（%d..%d）与 37 个差分旗标 B\'（%d..%d）全部有写入者 ✅'
+              % (a_lo, a_hi, b_lo, b_hi))
+
+    # 校验每个 EVCC9XXX 显示点紧随的 0x0b 均落在隔离域、无 Steam 域串号、无 CG_ACHIEVEMENT
+    bad_disp = []
+    seen_evcc9 = set()
+    for name, raw in sorted(patch.items()):
+        ins = ws2disasm.disassemble(ws2.decode(raw))
+        for idx, x in enumerate(ins):
+            if x.opcode != 0x33:
+                continue
+            fn = (x.fields.get('file') or '').upper()
+            if not fn.startswith('EVCC9'):
+                continue
+            seen_evcc9.add(fn)
+            got_f = set()
+            k = idx + 1
+            while k < len(ins) and ins[k].opcode == 0x0b:
+                got_f.add(ins[k].fields['id'])
+                k += 1
+            if k < len(ins) and ins[k].opcode == 0x04 and str(ins[k].fields.get('name')) == cgunlock.ACH_NAME.decode('ascii'):
+                bad_disp.append('%s @%s 不得调用 CG_ACHIEVEMENT' % (name, fn))
+            steam_leak = {f for f in got_f if cgunlock.is_domain(f)}
+            if steam_leak:
+                bad_disp.append('%s @%s 串入 Steam 旗标域 %s' % (name, fn, sorted(steam_leak)))
+            want_f = want_file_to_flags.get(fn, set())
+            if not want_f.issubset(got_f):
+                bad_disp.append('%s @%s 缺少隔离域旗标 %s（实测 %s）'
+                                % (name, fn, sorted(want_f - got_f), sorted(got_f)))
+    if bad_disp:
+        for m in bad_disp[:10]:
+            fails.append(m)
+    else:
+        print('   5d 全库 %d 张 EVCC9XXX 显示点均正确携带隔离域旗标，0 串入 Steam 域，0 伪造 CG_ACHIEVEMENT ✅'
+              % len(seen_evcc9))
 
 
 def main():
@@ -197,9 +286,8 @@ def main():
     else:
         print('   4b 有图名的解锁对全部等于 Steam 同图的那一对 ✅')
 
-    # 4c. **还原段不得伪造解锁**：`EVCC9XXX` 是本补丁新增的图名（Steam CG_PAGE 里没有
-    #     条目），所以它们一律不得带解锁对 —— 带了一定是给不存在的格子写旗标。
-    #     这是「C 区原版独有解锁一律抛弃」的机械化。
+    # 4c. **还原段不得伪造 Steam 域解锁**：`EVCC9XXX` 只允许使用隔离域（1600..1686），
+    #     绝不允许带 `CG_ACHIEVEMENT` 解锁对或写入 Steam 域（1120..1509）。
     forged = []
     for name, raw in sorted(patch.items()):
         for disp in cgunlock.named_pairs(raw):
@@ -207,11 +295,13 @@ def main():
                 forged.append('%s @%s' % (name, disp))
     if forged:
         for x in forged[:10]:
-            fails.append('给还原段 CG 写了伪造解锁：%s' % x)
+            fails.append('给还原段 CG 写了伪造 Steam 域解锁：%s' % x)
         if len(forged) > 10:
             fails.append('（另有 %d 处伪造解锁）' % (len(forged) - 10))
     else:
-        print('   4c 还原段 CG（EVCC9XXX）无一带解锁对 ✅')
+        print('   4c 还原段 CG（EVCC9XXX）无一带 Steam 域解锁对 ✅')
+
+    check_h_gallery_isolation(steam, patch, wrote_p, fails)
 
     # ---- 报告（不判）：位置变化 ------------------------------------------
     print('\n【报告】解锁组的位置变化（不判 —— 提前是设计要求，插格会让拍点漂移）')

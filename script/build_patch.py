@@ -137,35 +137,26 @@ def carry_carried_soundlevel():
 
 
 def bootstrap_from_backup():
-    """以 `backup/`（Steam 原版）为基线起底，**显式带入**少数几项：
+    """以 `backup/`（Steam 原版）为基线起底，产出独立外挂归档与语言包（0 触碰 Steam 原版大包）：
 
-      * `Script.arc` —— **自己构建**（`build_script_arc.py`：拿 Steam 原版改字体槽/语言开关常量）；
-      * `Fonts.arc` —— 全链在管线内自建：`gen_font_codepoints.py`（码点清单，
-        声明性来源＝text_map/上游 CCS/carried_lng/离线 dump，不依赖任何产物）→
-        `subset_sourcehan.py`（fontTools 子集化思源黑体）→
-        `build_fonts_arc.py`（纯字面量 LZSS PTF），
-      * **35 个处理集之外的汉化 lng**（本项目自译）—— 在 `resource/carried_lng/`；
-      * **37 张还原 CG** —— 由 `build_restored_cgs.py` 从**原版** `Chip.arc` 放大（LANCZOS 1280×960）改名补入。
-
-    其余一律来自 `backup`，且后续步骤（`splice_restoration` → `apply_text_map`）会重生成 293 个在表脚本。
+      * 根目录层：`Rio.arc`（起底自 backup）+ `PChip.arc`（37 张还原 CG）+ `PGraphic.arc`（4 张缺失蒙版）
+        + `PVoice.arc`（原版补入语音 48000 Hz + 967 条 `.soundlevel` 侧车）+ `Script.arc`（统一路由 + 画廊挂钩）；
+      * 语言包层（`asset/zh-CN/`）：`Script.arc`（2 差异成员）、`Fonts.arc`（思源黑体子集 PTF ×2）、
+        `Rio.arc`（35 表外 lng + 后续 293 在表 lng + NameTable + UTF-8 字幕副本）、`Graphic.arc`（3 张汉化整屏图）、
+        `SysGraphic.arc`（UI 图层汉化）、`AdvHDLang.dll`（位置门 UTF-8 字幕 hook + 2052 设置界面串表）。
     """
-    # 根目录层只铺「与语言无关」的归档；Graphic 根层随后由 build_missing_masks 追加原版蒙版
-    # （其余成员保持 Steam 原样），SysGraphic 根层保持 Steam 原样；它们的**语言相关成员**
-    # 由 apply_graphic_overrides / apply_sysgraphic 写进语言包 `asset/zh-CN/`。
-    for fname in ('Rio.arc', 'Chip2.arc', 'Voice.arc', 'Graphic.arc'):
-        bootstrap_backup(fname)
-    run('build_script_arc.py', '--write')          # 中文 Lua 界面 -> 语言包（只发与 Steam 原版不同的成员）
-    run('gen_font_codepoints.py')            # 码点清单（声明语料：text_map/上游 CCS/carried_lng/dump，不依赖任何产物）
-    run('subset_sourcehan.py')               # 字体子集化（思源黑体 TTF，**全量源缺失时幂等跳过**）
-    run('build_fonts_arc.py')                # 自制 Fonts.arc（思源黑体子集）
+    bootstrap_backup('Rio.arc')
+    run('build_script_arc.py', '--write')          # 语言包 zh-CN/Script.arc（仅 2 个差异成员）
+    run('gen_font_codepoints.py')                  # 码点清单
+    run('subset_sourcehan.py')                     # 字体子集化（全量源缺失时幂等跳过）
+    run('build_fonts_arc.py')                      # 自制 zh-CN/Fonts.arc（思源黑体子集）
     carry_carried_lng()
-    carry_carried_soundlevel()
-    # ⚠️ **语音必须在 `splice_restoration` 之前补全**：splice 的改名核对要求被引用的语音已在档，
-    #    而 backup 里没有它们。故起底时本步必须排在 splice 之前。
-    run('import_missing_voices.py', '--write')
-    run('build_restored_cgs.py', '--write')        # 37 张原版 CG -> asset/Chip2.arc
+    # ⚠️ 语音与 CG 必须在 splice_restoration 之前就位（splice 改名核对依赖 PChip/PVoice/PGraphic）
+    run('build_restored_cgs.py', '--write')        # 37 张原版 CG -> asset/PChip.arc
+    run('build_missing_masks.py', '--write')       # 4 张原版蒙版 -> asset/PGraphic.arc
+    run('import_missing_voices.py', '--write')     # 增量原版语音 + 967 .soundlevel -> asset/PVoice.arc
     copy_lang_marker()                             # 语言包识别标记 AdvHDLang.dll
-    run('build_cg_map.py')                         # 用新 Chip2 重新核对改名映射（幂等）
+    run('build_cg_map.py')                         # 用 PChip.arc 重新核对改名映射（幂等）
     run('renumber_evcc9xxx.py')                    # 核对 CG 引用全部可解析
 
 
@@ -253,7 +244,7 @@ def snapshot_assets():
     import shutil
     from datetime import datetime
     stamp = datetime.now().strftime('%Y%m%d_%H%M')
-    for fname in ('Rio.arc', 'Voice.arc', 'Chip2.arc', 'Graphic.arc', 'SysGraphic.arc'):
+    for fname in ('Rio.arc', 'Script.arc', 'PChip.arc', 'PGraphic.arc'):
         src = ASSET / fname
         if not src.exists():
             continue
@@ -292,10 +283,10 @@ STEPS = [
     (PHASE_PRE, snapshot_assets, (), A),
     #    ↑ 素材按轮快照（回滚点）；此刻 asset/ 还是上一轮的成品
     (PHASE_WRITE, 'apply_graphic_overrides.py', ('--write',), A),
+    (PHASE_WRITE, 'build_restored_cgs.py', ('--write',), A),
     (PHASE_WRITE, 'build_missing_masks.py', ('--write',), A),
-    #    ↑ 根层 `asset/Graphic.arc`：恢复语料引用、Steam 原档缺失的 `EFMSK_*.PNG` 蒙版
-    #      （WIPF → 灰度 PNG）；必须在 `splice_restoration` / `build_original_stage` 之前
-    #      （两者把 `archprobe.load_inventory()` 当「不存在就不发射」的依据）
+    #    ↑ 独立外挂归档 `asset/PChip.arc`（37 张还原 CG）与 `asset/PGraphic.arc`（4 张缺失蒙版）；
+    #      必须在 `splice_restoration` / `build_original_stage` 之前（两者读 archprobe 盘点可用资源）
     (PHASE_WRITE, 'splice_restoration.py', ('--write',), A),
     (PHASE_WRITE, 'splice_ccb2017_branch.py', ('--write',), A),
     #    ↑ **CCB2017 的选项分支**（本项目唯一的「新增跳转」例外，见 doc/call-chain.md
@@ -309,38 +300,34 @@ STEPS = [
     (PHASE_WRITE, 'apply_script_bugfixes.py', ('--write',), A),
     #    ↑ 按 resource/script_bugfixes.json 修补官方 Steam 脚本槽名笔误（全脚本重定基，幂等）
     (PHASE_WRITE, 'import_missing_voices.py', ('--write',), A),
-    #    ↑ **必须在 apply_text_map 之后**：还原行的 `2e` 是它发的，排在前面会漏 303 条、
-    #      12 处悬空引用（`CCD4003A` 等）
+    #    ↑ 补入增量原版语音（48000 Hz）+ 967 条 `.soundlevel` 到独立外挂 `asset/PVoice.arc`
+    (PHASE_WRITE, 'build_gallery.py', ('--write',), A),
+    #    ↑ H-CG 画廊扩展：`SYS_GalleryCgH.pna` 入 `PChip.arc` + 扩展 `CG_PAGE.WS2` + 注入隔离域 0x0b
     (PHASE_WRITE, 'audit_choices.py', ('--write',), A),
     #    ↑ **必须在产出 lng 之后**：它核的是 `.LNG` 的池槽位/条数/内容
     (PHASE_WRITE, 'build_script_arc.py', ('--write',), A),
-    #    ↑ 语言包 `Script.arc` 的**唯一所有者**：中文 UI，只发与 Steam 原版不同的成员
-    #      （官方语言包先例：IMHHW 的 zh-CN/Script.arc 只有 1 个成员）。幂等：内容相同则不重写
+    #    ↑ 语言包 `zh-CN/Script.arc` 的**唯一所有者**：仅发 2 个语言差异成员
+    (PHASE_WRITE, 'build_root_script_arc.py', ('--write',), A),
+    #    ↑ 根目录 `asset/Script.arc`：按 PChip/PGraphic/PVoice 实际成员自动生成 `p_arc_routes.lua`
+    #      （内置 patch3>patch2>patch 第三方槽位优先探测）并挂入 `p_gallery_hook.lua` + Lua 5.3 回归
     (PHASE_WRITE, 'apply_caption_utf8.py', ('--write',), A),
     #    ↑ 把 `resource/captions_zh.json` 的中文字幕写进**语言包 ws2 副本**（0x8f/0x90 走不了 lng）。
     #      必须排在 apply_text_map 之后。
     (PHASE_WRITE, 'build_lang_dll.py', (), A),
-    #    ↑ 语言包 `AdvHDLang.dll`：`MultiByteToWideChar` 位置门 hook（位置门不可用时退回
-    #      **兜底白名单**，由本步 `whitelist_from_pack()` **扫描语言包 ws2 自动生成**，不读外部文件）
-    #      + 原 DSP 资源。必须在上一步写完字幕之后跑，否则白名单漏条。
+    #    ↑ 语言包 `AdvHDLang.dll`：`MultiByteToWideChar` 位置门 hook + 设置界面 2052 串表
     (PHASE_WRITE, 'build_nametable.py', ('--write',), A),
     (PHASE_WRITE, 'apply_sysgraphic.py', ('--write',), A),
-    #    ↑ **写盘的最后一步**（UI 汉化）：resource/SysGraphic/ 的图层换进 SysGraphic.arc。
-    #      不依赖脚本/lng 产物，排末尾；其后三道闸仍复核全量产物（含本步）
+    #    ↑ **写盘的最后一步**（UI 汉化）：resource/SysGraphic/ 的图层换进 zh-CN/SysGraphic.arc。
     (PHASE_POST, 'verify_text_map.py', (), A),
     #    ↑ 表 ↔ 产物对账
     (PHASE_POST, 'audit/audit_row_alignment.py', (), A),
-    #    ↑ **行号对位闸**：`op=ccs` 区间块只有「均匀偏移」一种表达，Steam 整行删/增过的地方
-    #      会从那里起整体错开一格（文本落后一行 + 语音误删/错位，计数类闸全查不出）。
-    #      判据、事故与处置规范见 doc/localization.md「区间块的行号对齐」
+    #    ↑ 行号对位闸
     (PHASE_POST, 'audit/audit_cg_unlock.py', (), A),
-    #    ↑ **CG 画廊 / 成就解锁闸**（doc/call-chain.md「解锁指令的保留」）：逐宿主核
-    #      域内 `0b` 位点/位序与 `CG_ACHIEVEMENT` 子调用守恒，并禁止给还原段 CG
-    #      （`EVCC9XXX`）写伪造解锁 —— 两套编号体系互不通用
+    #    ↑ CG 画廊 / 成就解锁闸（Steam 域守恒 + H-CG 隔离域全覆盖）
     (PHASE_POST, 'final_verification.py', (), A),
 ]
 
-# `--check`：只跑五道闸（表自身 → 表↔产物 → 行号对位 → CG 解锁 → 全量），不写任何东西
+# `--check`：只跑全套验收闸，不写任何东西
 CHECK_STEPS = {'verify_text_map_structure.py', 'verify_text_map.py',
                'audit/audit_row_alignment.py', 'audit/audit_cg_unlock.py',
                'final_verification.py'}

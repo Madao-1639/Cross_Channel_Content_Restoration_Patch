@@ -32,7 +32,7 @@ CG_MAP_PATH = ROOT / 'resource' / 'cg_map.json'
 SLICES_PATH = ROOT / 'resource' / 'scene_slices.json'
 # 立绘：`TC{角色2}0{档位?}{编号3}{变体≤2}` —— 变体可有两字母（如 `TCYM0000AA`/`AS`）
 TC_RE = re.compile(r'^(TC[A-Z]{2})0(\d{3})([A-Z]{0,2})$')
-ARCHIVES = ['asset/Chip1.arc', 'asset/Chip2.arc', 'asset/Graphic.arc', 'asset/Voice.arc',
+ARCHIVES = ['asset/PChip.arc', 'asset/PGraphic.arc', 'asset/PVoice.arc',
             'backup/Chip1.arc', 'backup/Chip2.arc', 'backup/Graphic.arc', 'backup/Voice.arc']
 
 
@@ -70,6 +70,9 @@ def referenced_names(scenes):
         dl = [i for i in instrs if i.opcode in (0x41, 0x42)]
         hi = min(hi, len(dl) - 1)
         a, b = dl[lo].offset, dl[hi].offset + dl[hi].size
+        # 从脚本开头起替换（keep == 0 and lo == 0）时，首句对话前的原版开场演出也纳入资源统计
+        if sc.get('keep') == 0 and lo == 0:
+            a = 0
         for i in instrs:
             if not (a <= i.offset < b):
                 continue

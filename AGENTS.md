@@ -98,15 +98,19 @@
 
 ### 3. 测试与发布流程
 
-**两层产物**（详见 `doc/technical-solutions.md`「发布形态」）：
+**独立外挂 + 语言包两层交付**（详见 `doc/technical-solutions.md`「发布形态」）：
 
-- `asset/*.arc` = **根目录层**（与语言无关：ws2/还原 CG/补入语音）；`asset/zh-CN/` = **语言包层**（只放中文：lng/NameTable/汉化 UI/字体/整屏图 + `AdvHDLang.dll`）；
-- 切分由写盘器直接产出（`tool/layers.py`），**不做后置切分脚本**；
-- 所选语言由注册表 `HKCU\Software\WillPlus\AdvHD\LanguageSettings` 按安装路径记录；空值 = 英文（语言包不生效）。**注册表仅 Windows 有效**：安装器的「设为默认中文」在非 Windows 平台自动跳过，语言留给游戏设置界面。**测试阶段**：
-- 只关注 `asset/` 目录：把 `asset/*.arc` 覆盖到游戏根目录，并把 `asset/zh-CN/` 整个复制到 `<游戏目录>/zh-CN/`（根目录的 `Fonts/Script/SysGraphic/Graphic` 保持 Steam 原版）；
-- **无需关心 `payload/` 中的增量内容**（payload 是给用户用的）。**发布阶段**：
-- 从 `asset/` 生成 payload：根目录三档按成员增量 + `payload/zh-CN/` 整份复制（`PACK_MANIFEST.json`）；
-- 安装器把增量打在 `Rio/Chip2/Voice`，并把 `payload/zh-CN/` 铺到 `<游戏目录>/zh-CN/`；卸载＝删 `zh-CN/` + Steam 校验还原根目录归档。**原则**：开发和测试使用完整文件（asset/），发布时才制作增量包（payload/）
+- `asset/` 直接保存纯解压交付文件，不修改 Steam 原版大包（`Chip1/Chip2/Graphic/Voice/Fonts/SysGraphic`），无需安装器：
+  - 根层 5 档（与语言无关）：`PChip.arc`（37 张还原 CG + 画廊扩展图素 `SYS_GalleryCgH.pna`）、`PGraphic.arc`（4 张缺失 `EFMSK_*.PNG` 蒙版）、`PVoice.arc`（还原语音 48000 Hz + 967 条 `.soundlevel` 侧车）、`Rio.arc`（剧情脚本 + 扩展 `CG_PAGE.WS2`）、`Script.arc`（基于 Steam 原版挂入 `p_arc_routes.lua` 与 `p_gallery_hook.lua`，原生兼容 `patch3 > patch2 > patch` 第三方槽位）；
+  - 语言包层 `asset/zh-CN/`（只放中文）：`Rio.arc`（328 `.lng` + `NameTable.txt` + UTF-8 字幕副本）、`Fonts.arc`（思源黑体子集 PTF ×2）、`Graphic.arc`（3 张汉化整屏图）、`Script.arc`（2 个语言差异成员）、`SysGraphic.arc`（4 个汉化 PNA）、`AdvHDLang.dll`（位置门 UTF-8 字幕 hook + 2052 设置串表）。
+- 切分与合并视图由 `tool/layers.py` 统一管理（`effective()` 自动按 `backup + P* + base + zh-CN` 叠加）。
+
+**测试阶段**：
+- 将 `asset/` 下的 5 个根层归档与 `zh-CN/` 文件夹直接复制到游戏根目录即可测试。
+
+**发布阶段**：
+- 运行 `mamba run -n EDA python script/build_patch.py --check` 全量验收；
+- 运行 `bash script/pack.sh --no-zip` 组装未压缩纯解压发布目录，或 `bash script/pack.sh` 打包发布 zip 到 `releases/`（自动将 `LICENSE` / `CREDITS.md` / `DISCLAIMER.md` / `OFL.txt` 随 `zh-CN/` 分发）。
 
 ### 3. 库和脚本组织
 
@@ -131,24 +135,27 @@ tool/
 ├── peres.py         （PE 资源树只读解析：语言包 `AdvHDLang.dll` 的串表对账）
 ├── ttfnames.py      （最小 TTF/OTF name 表读取，用于语言包字体自洽断言）
 ├── luac53.py        （Lua 5.3 字节码解析）
-├── luadis53.py      （Lua 5.3 反汇编）
-└── install.py       （安装器入口）
+└── luadis53.py      （Lua 5.3 反汇编）
 ```
 
 脚本通过 `from tool import arcbuild, ws2` 等方式导入，所有脚本使用相对于项目根的路径。从项目根执行：
 ```bash
-python script/build_patch.py            # 按方案产出 asset/（完整文件）
-python script/build_missing_masks.py --write  # 从原版 Chip.arc 恢复缺失 EFMSK 蒙版到根层 Graphic.arc
-python script/generate_payload.py       # 生成增量补丁到 payload/（含回读校验）
-python script/final_verification.py     # 全量验收
-python script/apply_sysgraphic.py       # SysGraphic UI 图层汉化（预演/落盘两用）
-python script/build_script_arc.py        # 语言包 Script.arc（只发差异成员）
-python script/apply_caption_utf8.py      # 中文字幕写进语言包 ws2 副本（0x8f/0x90 走不了 lng）
-python script/build_lang_dll.py          # 语言包 AdvHDLang.dll（位置门 hook；--debug 出诊断日志）
-python script/fix_font_names.py          # 子集 TTF 的 name 表恢复思源本名（EDA 环境，一次性修复）
-python script/audit/audit_inline.py           # 就地插入回归守卫
-python script/audit/audit_cg_unlock.py        # CG 画廊/成就解锁闸（位点/位序守恒 + 禁止伪造解锁）
-python script/audit/verify_ws2_conventions.py # 转换器约定回归
+mamba run -n EDA python script/build_patch.py            # 全流程产出独立外挂交付件并全量验收
+mamba run -n EDA python script/build_patch.py --check    # 只跑全量验收（含 Lua 5.3 路由与画廊回归）
+mamba run -n EDA python script/build_restored_cgs.py --write   # 重建 asset/PChip.arc 中的 37 张还原 CG
+mamba run -n EDA python script/build_missing_masks.py --write  # 从原版 Chip.arc 恢复缺失 EFMSK 蒙版到 asset/PGraphic.arc
+mamba run -n EDA python script/import_missing_voices.py --write # 维护 asset/PVoice.arc（48000 Hz OGG + .soundlevel）
+mamba run -n EDA python script/build_gallery.py --write        # 生成 SYS_GalleryCgH.pna + 扩展 CG_PAGE.WS2 + 注入隔离域解锁
+mamba run -n EDA python script/build_root_script_arc.py --write # 生成根层 asset/Script.arc（统一路由 + 画廊挂钩 + Lua 5.3 回归）
+mamba run -n EDA python script/final_verification.py     # 全量验收
+python script/apply_sysgraphic.py                        # SysGraphic UI 图层汉化（预演/落盘两用）
+python script/build_script_arc.py                        # 语言包 zh-CN/Script.arc（只发 2 个差异成员）
+python script/apply_caption_utf8.py                      # 中文字幕写进语言包 ws2 副本（0x8f/0x90 走不了 lng）
+python script/build_lang_dll.py                          # 语言包 AdvHDLang.dll（位置门 hook；--debug 出诊断日志）
+bash script/pack.sh --no-zip                             # 组装纯解压发布目录（去掉 --no-zip 同时打 zip）
+python script/audit/audit_inline.py                      # 就地插入回归守卫
+python script/audit/audit_cg_unlock.py                   # CG 画廊/成就解锁闸（Steam 域守恒 + 隔离域 1600..1686 全覆盖）
+python script/audit/verify_ws2_conventions.py            # 转换器约定回归
 ```
 
 各脚本的职责见 `doc/technical-solutions.md`「工具链」。
@@ -305,7 +312,7 @@ if pattern in decoded:
 ### 9. 性能要求
 
 - 不添加冗余资源、脚本
-- 生成的 payload 尽可能小（增量模式）
+- 独立外挂归档只纳入剧情与画廊实际引用的增量资源，0 触碰 Steam 原版大包
 
 ### 10. 安全要求
 

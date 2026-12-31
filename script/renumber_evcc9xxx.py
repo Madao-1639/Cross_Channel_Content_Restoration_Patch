@@ -39,7 +39,7 @@ ASSET = ROOT / 'asset'
 RIO = ASSET / 'Rio.arc'
 CG_MAP = ROOT / 'resource' / 'cg_map.json'
 NAME_RE = re.compile(rb'\x00(EVCC\d{4}[A-Z]?\.PNG|SGCC\d{4}[A-Z]?\.PNG)\x00', re.I)
-ARCHIVES = ['asset/Chip1.arc', 'asset/Chip2.arc', 'asset/Graphic.arc', 'asset/Voice.arc',
+ARCHIVES = ['asset/PChip.arc', 'asset/PGraphic.arc', 'asset/PVoice.arc',
             'backup/Chip1.arc', 'backup/Chip2.arc', 'backup/Graphic.arc', 'backup/Voice.arc']
 
 

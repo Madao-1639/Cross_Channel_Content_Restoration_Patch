@@ -26,7 +26,7 @@ if hasattr(sys.stdout, 'buffer'):
 
 RIO = ROOT / 'asset' / 'Rio.arc'
 TM = json.loads((ROOT / 'resource' / 'text_map.json').read_text(encoding='utf-8'))['scripts']
-RESET = 'asset/Rio.arc.before_inline_splice'
+RESET = 'backup/Rio.arc'
 
 
 def cells(raw):

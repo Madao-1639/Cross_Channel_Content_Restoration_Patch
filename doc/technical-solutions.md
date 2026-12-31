@@ -5,21 +5,24 @@
 ## 总体形状
 
 ```
-Steam 原档 (backup/)  ──┬─ 未改动  → 安装器保留玩家原文件，不打包
-                        └─ 有改动  → asset/（完整文件，测试用）
-                                        └─ generate_payload.py → payload/（增量，发布用）
+Steam 原档 (backup/)  ──► 保持只读对照，0 触碰原版大包（Chip1/Chip2/Graphic/Voice/Fonts/SysGraphic）
+asset/                ──► 独立外挂归档 + 语言包（纯解压覆盖交付）
+                          └── bash script/pack.sh → releases/（纯解压目录 / zip）
 ```
 
-| 归档 | 处理 |
-|---|---|
-| `Rio.arc` | 12 个宿主脚本就地插入原版内容；补入 328 个 `.lng` 与 `NameTable.txt` |
-| `Chip2.arc` | 补入 37 个 `EVCC9XXX.PNG`（还原 CG） |
-| `Voice.arc` | 补入 186 条原版语音 |
-| `Fonts.arc` | 自制：思源黑体 TTF 子集经 `tool/ptf.py` 纯字面量 LZSS 封装为 M/B 两 PTF（`script/build_fonts_arc.py`） |
-| `Script.arc` | **自产**（`script/build_script_arc.py`）：拿 Steam 原版改字体槽 + 语言开关常量 |
-| `Graphic.arc` | 根层补 4 个原版缺失 `EFMSK_*.PNG` 蒙版（`script/build_missing_masks.py`，从原版 `Chip.arc` 的 WIPF `.MSK` 解码）；语言包层 3 张整屏图换汉化版（`resource/graphic_overrides/`，同名替换） |
-| `SysGraphic.arc` | UI 汉化：`resource/SysGraphic/` 的图层换进同名 pna（见「系统界面」） |
-| `Chip1.arc` / `SysVoice.arc` | **不改动，不打包**（安装器保留玩家原文件） |
+| 交付文件 | 层级 | 内容 |
+|---|---|---|
+| `PChip.arc` | 根层外挂 | 37 张还原 CG（`EVCC9000`–`EVCC9018`）+ 1 个画廊扩展图素 `SYS_GalleryCgH.pna`（35 图层：PAGE 10 三态 + 16 组 on/off 缩略图） |
+| `PGraphic.arc` | 根层外挂 | 4 张从原版 `Chip.arc` `.MSK` 解码恢复的转场蒙版（`EFMSK_03/09/11/21.PNG`） |
+| `PVoice.arc` | 根层外挂 | 1,558 条还原语音（统一重采样 48000 Hz）+ 967 条 `.soundlevel` 侧车 |
+| `Rio.arc` | 根层覆写 | 364 成员：12 宿主就地插入 + `CCB2017` 选项分支 + 扩展 `CG_PAGE.WS2`（145 组 / 287 条目）+ 隔离域解锁 `0x0b` |
+| `Script.arc` | 根层覆写 | Steam 原版 `backup/Script.arc` + `p_arc_routes.lua`（优先探测 `patch3 > patch2 > patch` 槽位，再查 `PChip/PGraphic/PVoice`，未命中透传原版 `ArcFileName.lua`）+ `p_gallery_hook.lua`（10 页 CG 画廊 Hook） |
+| `zh-CN/Rio.arc` | 语言包层 | 328 个 `.lng` + `NameTable.txt` + 承载 UTF-8 字幕的 `CC_30A_EN.WS2` 副本 |
+| `zh-CN/Fonts.arc` | 语言包层 | 自制思源黑体子集 PTF ×2（`script/build_fonts_arc.py`） |
+| `zh-CN/Script.arc` | 语言包层 | 仅 2 个差异成员（`ui_language.lua` + `LegacyGame_utf8.lua`），与根层 `Script.arc` 正交叠加 |
+| `zh-CN/Graphic.arc` | 语言包层 | 3 张整屏汉化图（`resource/graphic_overrides/`） |
+| `zh-CN/SysGraphic.arc` | 语言包层 | 4 个 UI 图层汉化 PNA（`resource/SysGraphic/`） |
+| `zh-CN/AdvHDLang.dll` | 语言包层 | 位置门 UTF-8 字幕 hook（RVA `0xCD400`）+ 设置界面 2052 中文串表 |
 
 ---
 
@@ -81,16 +84,26 @@ Steam 原档 (backup/)  ──┬─ 未改动  → 安装器保留玩家原文�
 
 ---
 
-## 发布形态：两层产物（根目录层 + 语言包 `zh-CN/`）
+## 发布形态：独立外挂归档 + 语言包 `zh-CN/`（纯解压覆盖）
 
-AdvHD ≥1.9 有官方**语言包**机制：游戏目录下以 locale 命名的文件夹（`zh-CN/`）里放归档，引擎**按成员**优先读包内版本、其余回落根目录（实测：只含 1 个成员的 `Rio.arc` 也能覆盖，见 [engine-mechanics.md](engine-mechanics.md)「语言包（AdvHD ≥1.9）」）。据此把产物切成两层：
+本补丁利用 AdvHD 两套原生扩展点，实现 **0 触碰 Steam 原版大包**、**免安装器纯解压覆盖**：
+
+1. **根目录外挂路由（`asset/Script.arc` → `p_arc_routes.lua`）**：基于 `backup/Script.arc` 在 `LegacyGame.inc` 挂入 `p_arc_routes.lua` 与 `p_gallery_hook.lua`。路由按三层严格优先级分派：
+   - 最高优先：`patch3.arc` > `patch2.arc` > `patch.arc`（成员级 UTF-16LE 小写 TOC 探测，与 `Cross_Channel_Uncensored_Patch` 完全兼容）；
+   - 次级优先：本补丁独立外挂归档 `PChip.arc`（37 张 `EVCC9XXX.PNG` + `SYS_GalleryCgH.pna`）、`PGraphic.arc`（4 张 `EFMSK_*.PNG`，`0x66` handler 走 `getGraphicsArcFileName`）、`PVoice.arc`（1,558 条 48000 Hz OGG + 967 条 `.soundlevel`，引擎音频加载 `0x4db740` 复用 `.ogg` 同归档名加载 `.soundlevel`）；
+   - 最终回落：100% 透传 Steam 原版 `ArcFileName.lua`（`getSoundArcFileName` 按第 1 参槽名分派、兜底 `Se.arc`）。
+2. **H-CG 10 页画廊扩展（`script/build_gallery.py` + `resource/lua/p_gallery_hook.lua`）**：
+   - `resource/gallery_h_cgs.json` 为单一事实来源：Page 10 整页 4×4 = 16 组独立 H-CG（组号 `130..145`，`A' = 1600..1615`，`B' = 1650..1683`）+ 3 张并入 Steam 原有组 35/37/114 的缺失差分（`B' = 1684..1686`）；
+   - 全部新增图素打包进 `SYS_GalleryCgH.pna`（35 图层，~983 KB，置于 `PChip.arc`），不复制 Steam 原版 8.7 MB `SYS_GalleryCg.pna`；`p_gallery_hook.lua` 在 `InitCgMenu` 中利用 `ui_button.lua` 原生 `bt_SetPos`（`EVENT_TYPE=1` 同步更新 `DRAW_POS` 鼠标热区与全部状态子层 `LUA_PARAM_POS`）将 `PAGE 01..10` 统一收紧至 `y = 153..558`（等步长 45 px，完整落于左侧纯白框 `y = 127..612` 内）；
+   - 新增旗标全部位于 `1600..1686` 隔离安全区（`VariableSize.lua` 全局旗标上限 3000），`CG_ACHIEVEMENT.WS2` 逐字节保持 Steam 原版，与 Steam 成就系统零冲突。
+3. **语言包层（`asset/zh-CN/`）**：AdvHD ≥1.9 按成员优先读取 `<游戏目录>/zh-CN/`。`zh-CN/Script.arc` 仅含 2 个差异成员（`LegacyGame_utf8.lua` + `ui_language.lua`），与根层 `Script.arc` 完全正交；`zh-CN/Fonts.arc`（字体归档名写死于 `LegacyGame.lua` 调用点常量，不走 `ArcFileName.lua`）、`zh-CN/Rio.arc`、`zh-CN/Graphic.arc`、`zh-CN/SysGraphic.arc`、`zh-CN/AdvHDLang.dll` 与 4 份开源法律声明（`LICENSE`/`CREDITS.md`/`DISCLAIMER.md`/`OFL.txt`）均集中在此目录。首次启动无注册表项时引擎默认启用 `zh-CN`，英文玩家可在启动设置对话框切回 `English` 或直接删除 `zh-CN/`。
 
 | 层 | 位置 | 内容 | 体积 |
 |---|---|---|---|
-| **根目录层** | `asset/*.arc` | 与语言无关的加工资产：`Rio.arc`（ws2，**不含 `.lng`/`NameTable`**）、`Chip2.arc`（+37 张还原 CG）、`Voice.arc`（+2525 条补入语音）、`Graphic.arc`（+4 个缺失 `EFMSK_*.PNG` 蒙版，其余成员保持 Steam 原样） | ~1.1 GB |
-| **语言包层** | `asset/zh-CN/*.arc` | 只放中文相关：`Rio.arc`（328 lng + NameTable + **承载 UTF-8 字幕的 ws2 副本**）、`SysGraphic.arc`（4 个汉化 pna）、`Fonts.arc`（2 PTF）、`Script.arc`（2）、`Graphic.arc`（3 图）、**`AdvHDLang.dll`（自制：位置门 hook + 原件资源）** | ~15 MB |
+| **根目录层** | `asset/{PChip,PGraphic,PVoice,Rio,Script}.arc` | 外挂 CG/蒙版/语音/画廊图素 + 剧情脚本与扩展 `CG_PAGE.WS2` + 统一路由与画廊 Hook | ~120.8 MB |
+| **语言包层** | `asset/zh-CN/` | `Rio.arc` / `Fonts.arc` / `SysGraphic.arc` / `Graphic.arc` / `Script.arc` / `AdvHDLang.dll` + 法律声明 | ~14.0 MB |
 
-* **切分由写盘器直接产出**（不是后置切分脚本）：`apply_text_map` 把 ws2 写根层、lng 写包层；`build_nametable` 键取自根层 ws2、表写包层；`apply_sysgraphic` / `apply_graphic_overrides` 以 Steam 原档为基线、只把改过的成员写包层；`build_fonts_arc` 直接产 `asset/zh-CN/Fonts.arc`。机制封装在 `tool/layers.py`（`base_arc` / `pack_arc` / `read_layer` / `write_layer` / `effective`）。* **包层成员集合由"独占所有者"重算**（每次按最终内容 vs Steam 原档，幂等、无残留，不需要事后收敛）：`apply_text_map` 独占 `zh-CN/Rio.arc`（表外 carried lng + 本次生成的 lng）、`build_nametable` 并入 `NameTable.txt`、`apply_sysgraphic` 独占 `zh-CN/SysGraphic.arc`、`apply_graphic_overrides` 独占 `zh-CN/Graphic.arc`、`build_fonts_arc` 独占 `zh-CN/Fonts.arc`、`build_script_arc` 独占 `zh-CN/Script.arc`、`build_missing_masks` 独占根层 `asset/Graphic.arc`（Steam 原档 + 缺失蒙版）、`apply_caption_utf8` 独占 `zh-CN/Rio.arc` 的 **ws2 字幕副本**（`0x8f`/`0x90` 走不了 lng）、`build_lang_dll` 独占 `zh-CN/AdvHDLang.dll`（`MultiByteToWideChar` 位置门 hook + **设置界面 2052 中文串表**，译文来源 `resource/AdvHDLang_zh.json`；见 [engine-mechanics.md](engine-mechanics.md)「启动设置对话框」）。其中 `Script.arc` **只发差异成员**（2 个）：官方 IMHHW 的 `zh-CN/Script.arc` 只有 1 个成员（302 字节）即生效 ⇒ "按成员覆盖"成立。* **语言包字体自洽**（名字/成员名/字符集三者对齐 `g_fonts2` 槽）：见 [localization.md](localization.md)「语言包字体自洽」。* **默认语言由安装器判定**（`tool/language_detect.py`）：Steam 客户端语言（`HKCU\Software\Valve\Steam\Language`）或 Windows 界面语言（`GetUserDefaultLocaleNameW`）**任一为中文**（`schinese`/`tchinese`/`zh*`）⇒ 写 `zh-CN`，否则**显式写空串**——引擎在"值不存在"时会无视语言环境直接启用唯一的语言包，所以英文必须写空串而不是不写（见 [engine-mechanics.md](engine-mechanics.md)「语言包」）。**不看** `appmanifest_812560.acf` 的 `UserConfig.language`：Steam 版本作只声明英文，Steam 对任何环境都给它写 `english`（本机实测：客户端 `schinese` + 系统 `zh-CN`，appmanifest 仍是 `english`）。已有非空值 ⇒ 保留玩家选择；`--lang=zh-CN|en` 强制覆盖；非交互（EOF）用判定值。**仅 Windows**（`IS_WINDOWS` 守卫）：非 Windows 平台跳过，语言由游戏设置界面决定。* **验收**：`final_verification.load_arc('asset/<归档>')` 自动按两层合并（`layers.effective`），既有检查照常跑；另有 `check_layer_split()`（成员归属）、`check_lang_dll_strings()`（设置界面串表 = `resource/AdvHDLang_zh.json` 且 `LoadStringW` 实测可读）与 `check_font_names()`（字体自洽）。* **发布**：`generate_payload.py` 对根层四档按成员增量、把 `asset/zh-CN/` 整份复制到 `payload/zh-CN/` 并写 `PACK_MANIFEST.json`；`tool/install.py` 只把增量打在 `Rio/Chip2/Voice/Graphic` 上，另把 `payload/zh-CN/` 铺到 `<游戏目录>/zh-CN/`（逐文件哈希校验）。卸载＝删 `zh-CN/` + Steam 校验还原根目录归档。**安装器的界面语言是第一步就问的**（`choose_ui_language()`，默认值取自 `tool/language_detect.py`；`--ui-lang=zh|en` 可跳过询问），选定后全流程**只输出这一种语言**（`tr(zh, en)` / `say(zh, en)` / `ask(zh, en)`），只有那一屏是中英并排。**阶段之间清屏 + 分隔线**（`stage(zh, en)`：清屏 → `=`×60 → 标题 → `=`×60 → 空行；非终端/重定向时不清屏、只补一个空行，保证日志仍可读）；结束时用 `banner()`（不清屏，保留校验结果）。阶段依次是：选目录 → 确认要改的文件 → 安装中 → 默认语言 → 校验 → 完成。**打包形态的两个硬约束**：① `tool/language_detect.py` 是 `--add-data` 带的**数据文件**，PyInstaller 不分析它的导入，所以 `ctypes` 必须在 `install.py` 顶层导入（否则单文件 exe 里报 `No module named 'ctypes'`，默认语言判定会静默退化成只看 Steam 语言）；② `--hidden-import ctypes` 一并写进 `script/pack.sh` 兜底。**英文形态（不选语言包时）**：完整素材 + Steam 英文正文 + 我们插入的还原行显示**日文**（那是源 WSC 原文，`lng` 提供中文）；UI/字体为原版。将来做英化包只需补 `.lng`。
+`tool/layers.py` 提供 `effective(name)` 合并视图（`backup + P* + base + zh-CN`），供全量验收与审计复用。
 
 ## 工具链
 
@@ -173,11 +186,7 @@ AdvHD ≥1.9 有官方**语言包**机制：游戏目录下以 locale 命名的�
 
 ## 打包与发布
 
-1. **`script/build_patch.py`** —— 按上述方案产出 `asset/` 下的完整文件（测试阶段直接用 `asset/` 覆盖游戏目录即可，无需关心 `payload/`）。
-2. **`script/generate_payload.py`** —— 对比 `asset/` 与 `backup/` 生成增量到 `payload/`：逐成员分类为 `keep`/`modified`/`added`/`deleted`，未变化的成员不重复打包；生成 `payload/METADATA.json`（`members` **按 asset 自身的成员顺序**排列 ——安装器按这张表重排归档，顺序错会导致安装后字节序不同、哈希校验失败）；⚠️ **METADATA 只放归档条目**（`{归档名: {checksum, members}}`）、**不带任何 `_` 前缀元信息键** ——安装器的安装后校验把它的**每一个键**当归档名去游戏目录核哈希，多一个键就多一条假的「文件不存在」FAIL。末尾的**回读校验**用 `backup/` + `payload/` + METADATA 重放安装流程，核对结果与 `asset/` 逐字节一致。**这一步不能跳过或注释。**
-3. **`bash script/pack.sh`** —— PyInstaller 打包 `tool/install.py`，产出 `releases/..._Installer_v{VERSION}.exe`。
-4. **核实安装器内嵌的就是当前 `payload/`**（`pack.sh` 之后必做）：PyInstaller 用 zlib(level 9) 压缩 data 条目，故把 `zlib.compress(open('payload/<名>', 'rb').read(), 9)` 的字节流在 exe 里做查找，`payload/` 的 8 个产物（含 `METADATA.json`）全命中，即证明安装器与 `payload/` 逐字节一致。
+1. **`mamba run -n EDA python script/build_patch.py`** —— 产出 `asset/` 下的全部独立外挂交付件与 `asset/zh-CN/` 语言包，并执行全量验收（含 Lua 5.3 路由与画廊回归、81 项产物断言）。
+2. **`bash script/pack.sh --no-zip` / `bash script/pack.sh`** —— 重建 `asset/Script.arc` 路由并跑 `final_verification.py`，随后组装纯解压发布目录 `releases/CROSS_CHANNEL_Content_Restoration_Patch_${VERSION}/`（自动随 `zh-CN/` 附带 `LICENSE` / `CREDITS.md` / `DISCLAIMER.md` / `OFL.txt` 与使用说明），不带 `--no-zip` 时同步打包 `.zip`。
 
-> `asset/` 或 `backup/` 任一变动后**必须**重新生成 `payload/`。
-> ⚠️ **新增成员必须有确定位置**：语言包 `zh-CN/Rio.arc` 的 `NameTable.txt` **统一前置**（`script/build_nametable.py`，幂等判据同时比内容与位置）。此前它由 `append` 新建，位置取决于与 `apply_caption_utf8`（发 `CC_30A_EN.WS2`）的先后 ⇒ 全链复跑会挪位、文件哈希变化。**语言包层不发 METADATA，安装器核不到**，所以这类问题只能靠「复跑 0 处改动」抓。
-> ⚠️ **安装包元数据必须取产物的成员顺序**：METADATA 的成员表若按「原档顺序 + 追加」生成，而安装器**按这张表重排**，重放的归档会**内容全对、字节序不同** ⇒ 哈希必然不符。元数据描述的是**产物**，顺序就取**产物自己的**顺序；末尾的**回读校验（重放安装流程）不能注释掉**（它是唯一能抓到此类问题的检查）。
+> ⚠️ **新增成员必须有确定位置**：语言包 `zh-CN/Rio.arc` 的 `NameTable.txt` 统一前置（`script/build_nametable.py`，幂等判据同时比内容与位置），`asset/PVoice.arc` 按成员名排序写盘，保证重复构建哈希逐字节稳定。

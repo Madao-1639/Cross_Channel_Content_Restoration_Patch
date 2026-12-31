@@ -369,7 +369,7 @@ PNA 是分层图像容器。**每个非空图层的数据块本身就是一张�
 | `getRioArcFileName(name)` | `mainmenu` / `mainpart` → `Rio.arc` | `Rio.arc` |
 | `getGraphicsArcFileName(a, name)` | `sys_` → `SysGraphic.arc`；`efmsk` → `Graphic.arc`；`bgcc` → `Chip1.arc`；`evcc` → `Chip2.arc` | `Graphic.arc` |
 | `getModelArcFileName(a, name)` | 无分派 | `Model.arc` |
-| `getSoundArcFileName(a, name)` | `SysVoice`（角色名表拼接）/`char` → `Voice.arc`；`bgv` → `Se.arc`；`bgm` → `Bgm.arc` | `SysVoice.arc` |
+| `getSoundArcFileName(a, name)` | 按第 1 参槽名 `a` 分派：`char*SysVoice` → `SysVoice.arc`；`char` → `Voice.arc`；`bgv` → `Se.arc`；`bgm` → `Bgm.arc`；`systemvoice` → `SysVoice.arc` | `Se.arc` |
 
 要点：
 

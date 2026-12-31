@@ -82,34 +82,29 @@ def load_arc(path):
 
 
 def check_arc_integrity():
-    print('\n== Arc integrity ==')
-    # 未改动的归档不必分发：缺失即表示安装器保留玩家原文件
-    # 不分发的归档（安装器保留玩家原文件）：
-    #   Chip1.arc —— 与 Steam 原档逐字节相同（本补丁不改背景）
-    #   （SysGraphic.arc 原「系统界面暂不汉化、不分发」的 2026-09-11 决定已于 2026-10-05
-    #    翻转：系统界面**图层汉化**落地，asset/ 必须带 SysGraphic.arc，见 doc/localization.md）
-    # 注：Graphic.arc 自 2026-09-27 起**要分发**了 —— 三张整屏图被汉化版替换
-    # （efcca0030 / SGCC0003 / sgcc0011，见 resource/graphic_overrides/manifest.json），
-    # 不再与 Steam 原档逐字节相同。
-    OPTIONAL = {'Chip1.arc'}
-    for f in ['Rio.arc', 'Graphic.arc', 'Chip2.arc', 'Voice.arc', 'Fonts.arc',
-              'Script.arc', 'SysGraphic.arc']:
+    print('\n== Arc integrity (外挂交付件 + 语言包) ==')
+    root_arcs = ['PChip.arc', 'PGraphic.arc', 'PVoice.arc', 'Rio.arc', 'Script.arc']
+    pack_arcs = ['Rio.arc', 'Fonts.arc', 'Graphic.arc', 'Script.arc', 'SysGraphic.arc']
+    for f in root_arcs:
         path = ASSET / f
         if not path.exists():
-            # 语言相关归档只存在于语言包层（asset/zh-CN/），安装后落在 <game>/zh-CN/
-            if layers.pack_arc(f).exists():
-                path = layers.pack_arc(f)
-            elif f in OPTIONAL:
-                ok('%s not shipped (unchanged vs Steam; installer keeps the original)' % f)
-                continue
-            else:
-                fail('%s missing from asset/ 与 asset/zh-CN/' % f)
-                continue
+            fail('根层交付件缺失: asset/%s' % f)
+            continue
         try:
-            count, size, end = arcbuild.verify(path)
-            ok('%s verified (%d members, %d bytes, no padding)' % (f, count, size))
+            count, size, _end = arcbuild.verify(path)
+            ok('asset/%s verified (%d members, %d bytes, no padding)' % (f, count, size))
         except Exception as e:
-            fail('%s failed verify(): %s' % (f, e))
+            fail('asset/%s failed verify(): %s' % (f, e))
+    for f in pack_arcs:
+        path = layers.pack_arc(f)
+        if not path.exists():
+            fail('语言包交付件缺失: asset/zh-CN/%s' % f)
+            continue
+        try:
+            count, size, _end = arcbuild.verify(path)
+            ok('asset/zh-CN/%s verified (%d members, %d bytes, no padding)' % (f, count, size))
+        except Exception as e:
+            fail('asset/zh-CN/%s failed verify(): %s' % (f, e))
 
 
 def check_call_chain(rio):
@@ -384,37 +379,63 @@ def check_ccb2017_branch(rio):
 
 def check_resource_classification(graphic, chip2):
     print('\n== Resource classification ==')
-    bad_chip2 = [n for n in chip2 if not n.upper().startswith('EVCC')]
+    # PChip.arc 承载 37 张 EVCC9XXX.PNG 还原 CG + 1 个画廊扩展图素 SYS_GalleryCgH.pna
+    allowed_pchip_pna = {'SYS_GALLERYCGH.PNA'}
+    bad_chip2 = [n for n in chip2
+                 if not n.upper().startswith('EVCC') and n.upper() not in allowed_pchip_pna]
     if bad_chip2:
-        fail('Chip2.arc has non-EVCC members: %s' % bad_chip2[:10])
+        fail('Chip2/PChip has unexpected members: %s' % bad_chip2[:10])
     else:
-        ok('Chip2.arc contains only EVCC* (%d members)' % len(chip2))
+        ok('Chip2+PChip contains only EVCC* and gallery PNA (%d members)' % len(chip2))
 
-    # 引擎只加载 EVCC 前缀的 CG（doc/pna-resources.md「资源落位：为什么必须进 Chip2.arc + EVCC 前缀」）；CN_ 前缀一律不得残留
+    # CN_ 前缀一律不得残留
     bad_prefix = [n for n in list(graphic) + list(chip2) if n.upper().startswith('CN_')]
     if bad_prefix:
         fail('CN_-prefixed members must not exist (engine will ignore them): %s' % bad_prefix[:10])
     else:
-        ok('no CN_-prefixed members in Graphic.arc / Chip2.arc')
+        ok('no CN_-prefixed members in Graphic / PGraphic / Chip2 / PChip')
 
     cn_cgs = sorted(n for n in chip2 if n.upper().startswith('EVCC9'))
     if len(cn_cgs) < 37:
-        fail('Chip2.arc has only %d restored CGs (expected >= 37)' % len(cn_cgs))
+        fail('PChip.arc has only %d restored CGs (expected >= 37)' % len(cn_cgs))
     else:
-        ok('Chip2.arc has %d restored CGs (EVCC9XXX)' % len(cn_cgs))
+        ok('PChip.arc has %d restored CGs (EVCC9XXX)' % len(cn_cgs))
 
-    # 成员必须真的是 PNG：曾出现过把原版 MOS（文件头 WIPF）改扩展名塞进来的情况
-    not_png = [n for n, v in chip2.items() if not v.startswith(b'\x89PNG\r\n\x1a\n')]
+    not_png = [n for n, v in chip2.items()
+               if n.upper().endswith('.PNG') and not v.startswith(b'\x89PNG\r\n\x1a\n')]
     if not_png:
-        fail('Chip2.arc has non-PNG members (engine cannot decode): %s' % not_png[:10])
+        fail('Chip2/PChip has non-PNG .PNG members (engine cannot decode): %s' % not_png[:10])
     else:
-        ok('all %d Chip2.arc members carry the PNG signature' % len(chip2))
+        ok('all %d Chip2/PChip .PNG members carry the PNG signature'
+           % sum(1 for n in chip2 if n.upper().endswith('.PNG')))
+
+    # 校验 PChip.arc 中的画廊扩展 PNA
+    pchip_map = {n.decode('utf-16-le').upper(): d for n, d in arcbuild.read_raw(ASSET / 'PChip.arc')}
+    hpna_raw = pchip_map.get('SYS_GALLERYCGH.PNA')
+    if hpna_raw is None:
+        fail('PChip.arc 缺少画廊扩展图素 SYS_GalleryCgH.pna')
+    else:
+        try:
+            po = pna.parse(hpna_raw, path='SYS_GalleryCgH.pna')
+            btn_ok = (
+                len(po.layers) >= 3
+                and all((po.layers[i].x, po.layers[i].y, po.layers[i].width, po.layers[i].height) == (196, 558, 164, 28)
+                        for i in range(3))
+            )
+            if po.scanned or po.count != 35 or len(po.png_layers) != 35 or not btn_ok:
+                fail('SYS_GalleryCgH.pna 结构或 PAGE 10 坐标异常（count=%d, pngs=%d, scanned=%s, btn_ok=%s）'
+                     % (po.count, len(po.png_layers), po.scanned, btn_ok))
+            else:
+                ok('SYS_GalleryCgH.pna 校验通过（35 图层：PAGE 10 三态 @(196,558) 落于白框 127..612 内 + 16 组缩略图）')
+        except Exception as e:
+            fail('SYS_GalleryCgH.pna 解析失败: %s' % e)
+
     g_not_png = [n for n, v in graphic.items()
                  if n.upper().endswith('.PNG') and not v.startswith(b'\x89PNG\r\n\x1a\n')]
     if g_not_png:
-        fail('Graphic.arc has non-PNG .PNG members (engine cannot decode): %s' % g_not_png[:10])
+        fail('Graphic/PGraphic has non-PNG .PNG members (engine cannot decode): %s' % g_not_png[:10])
     else:
-        ok('all %d Graphic.arc .PNG members carry the PNG signature'
+        ok('all %d Graphic/PGraphic .PNG members carry the PNG signature'
            % sum(1 for n in graphic if n.upper().endswith('.PNG')))
 
 
@@ -974,17 +995,11 @@ def check_sysgraphic():
 
 def check_idempotency():
     print('\n== Idempotency (rebuild stability) ==')
-    for f in ['Rio.arc', 'Graphic.arc', 'Chip2.arc', 'SysGraphic.arc']:
+    for f in ['PChip.arc', 'PGraphic.arc', 'PVoice.arc', 'Rio.arc', 'Script.arc']:
         path = ASSET / f
         if not path.exists():
-            ok('%s not shipped; nothing to rebuild' % f)
+            fail('%s missing from asset/' % f)
             continue
-        # 重写到**临时文件**再比对，不覆盖原件：
-        #   * 验证力相同（读→写→逐字节比对）；
-        #   * 不动原文件的修改时间 —— 就地重写会把 340 MB 的 Chip2.arc 时间戳
-        #     刷新成与 Rio.arc 同期，看起来像"每次都被改了"，实际内容没变；
-        #   * 顺带避免写坏原件。
-        # 代价是临时文件 + 原文件两份空间，磁盘不足时跳过而不是冒 ENOSPC 的风险。
         tmp = path.with_name(path.name + '.idempotency_tmp')
         free = shutil.disk_usage(path.parent).free
         need = path.stat().st_size * 2
@@ -1184,11 +1199,10 @@ def check_row_consumption():
 
 
 def check_voice_format_and_sidecar():
-    """语音**格式**与**侧车**（评审 2026-09-27 要求的两条产物级断言）：
+    """语音**格式**与**侧车**（独立外挂 `asset/PVoice.arc` 断言）：
 
-      ① `asset/Voice.arc` 里**所有 OGG 采样率必须 = 48000**（Steam 语料形态；44100 分支是隐患）；
-      ② `.soundlevel` 侧车条数**不得低于** `backup` 的侧车数 + `resource/carried_soundlevel.json`
-         的表外条数（防"基线从 backup 起底"时静默丢侧车）。
+      ① `asset/PVoice.arc` 里**所有 OGG 采样率必须 = 48000**（对齐 Steam 语料形态）；
+      ② `.soundlevel` 侧车条数**不得低于** `resource/carried_soundlevel.json` 清单条数（967）。
     """
     def load(p):
         return {n.decode('utf-16-le'): d for n, d in arcbuild.read_raw(p)}
@@ -1197,23 +1211,58 @@ def check_voice_format_and_sidecar():
         p = d.find(b'\x01vorbis')
         return int.from_bytes(d[p + 12:p + 16], 'little') if p >= 0 and p + 16 <= len(d) else None
 
-    a, b = load(ASSET / 'Voice.arc'), load(Path('backup/Voice.arc'))
+    a = load(ASSET / 'PVoice.arc')
     ogg = [k for k in a if k.upper().endswith('.OGG')]
     bad = sorted(k for k in ogg if rate(a[k]) != 48000)
     if bad:
-        fail('asset/Voice.arc 有 %d 条 OGG 采样率 != 48000：%s' % (len(bad), bad[:5]))
+        fail('asset/PVoice.arc 有 %d 条 OGG 采样率 != 48000：%s' % (len(bad), bad[:5]))
     else:
-        ok('asset/Voice.arc 的 OGG 采样率集合 = {48000}（%d 条）' % len(ogg))
+        ok('asset/PVoice.arc 的 OGG 采样率集合 = {48000}（%d 条）' % len(ogg))
 
     carried = Path('resource/carried_soundlevel.json')
-    floor = sum(1 for k in b if k.lower().endswith('.soundlevel'))
+    floor = 0
     if carried.exists():
-        floor += len([k for k in json.loads(carried.read_text(encoding='utf-8')) if not k.startswith('_')])
+        floor = len([k for k in json.loads(carried.read_text(encoding='utf-8')) if not k.startswith('_')])
     n = sum(1 for k in a if k.lower().endswith('.soundlevel'))
     if n < floor:
-        fail('`.soundlevel` 侧车 %d 条 < 下限 %d（backup 侧车 + 表外清单）—— 侧车被丢了' % (n, floor))
+        fail('asset/PVoice.arc `.soundlevel` 侧车 %d 条 < 下限 %d（表外清单）' % (n, floor))
     else:
-        ok('`.soundlevel` 侧车 %d 条 ≥ 下限 %d（backup + 表外清单）' % (n, floor))
+        ok('asset/PVoice.arc `.soundlevel` 侧车 %d 条 ≥ 下限 %d' % (n, floor))
+
+
+def check_root_script_and_gallery(rio):
+    """根层 `asset/Script.arc` 外挂路由 + 第三方步兵槽位 + H-CG 画廊扩展 + Lua 5.3 回归校验。"""
+    import subprocess
+    print('\n== Root Script.arc routing & H-CG gallery ==')
+    idx = {k.upper(): v for k, v in rio.items()}
+    if idx.get('CG_ACHIEVEMENT.WS2') != STEAM_IDX.get('CG_ACHIEVEMENT.WS2'):
+        fail('CG_ACHIEVEMENT.WS2 与 Steam 原版不一致（严禁改动成就脚本）')
+    else:
+        ok('CG_ACHIEVEMENT.WS2 与 Steam 原版逐字节一致')
+
+    sc_map = {n.decode('utf-16-le'): d for n, d in arcbuild.read_raw(ASSET / 'Script.arc')}
+    for req in ('LegacyGame.inc', 'p_arc_routes.lua', 'p_gallery_hook.lua', 'ArcFileName.lua'):
+        if req not in sc_map:
+            fail('asset/Script.arc 缺少成员 %s' % req)
+    inc_txt = sc_map.get('LegacyGame.inc', b'').decode('utf-8', 'replace')
+    if 'include "p_arc_routes"' not in inc_txt or 'include "p_gallery_hook"' not in inc_txt:
+        fail('asset/Script.arc::LegacyGame.inc 未同时挂入 p_arc_routes 与 p_gallery_hook')
+    else:
+        ok('asset/Script.arc 成员完整（含 p_arc_routes.lua + p_gallery_hook.lua）')
+
+    r1 = subprocess.run([sys.executable, 'script/build_root_script_arc.py', '--check'],
+                        capture_output=True, text=True, encoding='utf-8', errors='replace')
+    if r1.returncode != 0:
+        fail('build_root_script_arc.py --check 失败: %s' % (r1.stdout + r1.stderr).strip()[:300])
+    else:
+        ok('build_root_script_arc.py --check（含 Lua 5.3 18 项路由/步兵槽位 + Page10 画廊回归）通过')
+
+    r2 = subprocess.run([sys.executable, 'script/build_gallery.py', '--check'],
+                        capture_output=True, text=True, encoding='utf-8', errors='replace')
+    if r2.returncode != 0:
+        fail('build_gallery.py --check 失败: %s' % (r2.stdout + r2.stderr).strip()[:300])
+    else:
+        ok('build_gallery.py --check（SYS_GalleryCgH.pna + CG_PAGE.WS2 + 宿主隔离域解锁）通过')
 
 
 def check_script_bugfixes(rio):
@@ -1548,19 +1597,9 @@ def main():
     check_arc_integrity()
 
     rio = load_arc(ASSET / 'Rio.arc')
-    # 未改动时 asset/ 下没有 Graphic.arc，退回 Steam 原档做资源检查
-    graphic_path = ASSET / 'Graphic.arc'
-    if not graphic_path.exists():
-        graphic_path = Path('backup/Graphic.arc')
-    graphic = load_arc(graphic_path)
+    graphic = load_arc(ASSET / 'Graphic.arc')
     chip2 = load_arc(ASSET / 'Chip2.arc')
-    # 背景（BGCC*）归 Chip1.arc；本补丁不改动背景，安装器保留玩家原文件，
-    # 故 asset/ 下没有 Chip1.arc 时退回 Steam 原档 backup/Chip1.arc。
-    chip1_path = ASSET / 'Chip1.arc'
-    if not chip1_path.exists():
-        chip1_path = Path('backup/Chip1.arc')
-    chip1 = load_arc(chip1_path)
-    # 语音只在就地插入时被引用（H 场景语音）
+    chip1 = load_arc(Path('backup/Chip1.arc'))
     voice = load_arc(ASSET / 'Voice.arc')
 
     check_call_chain(rio)
@@ -1581,6 +1620,7 @@ def main():
     check_visual_batch_and_occlusion(rio)
     check_portrait_39_frames(rio)
     check_voice_format_and_sidecar()
+    check_root_script_and_gallery(rio)
     check_caption_utf8()
     check_sysgraphic()
     check_layer_split()

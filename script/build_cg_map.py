@@ -75,7 +75,7 @@ def load_slices():
     if not p.exists():
         raise SystemExit('缺少 %s' % p)
     d = json.loads(p.read_text(encoding='utf-8'))
-    return [(s['src'], s['lo'], s['hi']) for s in d['scenes']], d['order']
+    return [(s['src'], s['lo'], s['hi'], s.get('keep') == 0 and s['lo'] == 0) for s in d['scenes']], d['order']
 
 
 def sig(b):
@@ -96,7 +96,9 @@ def build():
                     orig.setdefault(k, v)
         except Exception:
             continue
-    patch = {k: v for k, v in read_arc(ROOT / 'asset' / 'Chip2.arc').items()
+    cg_src = (ROOT / 'asset' / 'PChip.arc') if (ROOT / 'asset' / 'PChip.arc').exists() \
+        else (ROOT / 'asset' / 'Chip2.arc')
+    patch = {k: v for k, v in read_arc(cg_src).items()
              if k.startswith('EVCC9')}
     osig = {k: sig(v) for k, v in orig.items()}
     p2o, worst = {}, 0.0
@@ -113,7 +115,7 @@ def build():
     # 引用位置：剧情顺序 × 源 WSC 切片内。只记「哪个宿主、哪条对话」。
     rio = read_arc(ORIG / 'Rio.arc', old=True)
     refs = {}
-    for stem, lo, hi in scenes:
+    for stem, lo, hi, full_opening in scenes:
         ins = wsc.disassemble(decrypt_wsc(rio[stem.upper() + '.WSC']))
         cid = -1
         for i in ins:
@@ -122,11 +124,17 @@ def build():
             if i.opcode not in CG_OPS:
                 continue
             nm = (i.fields.get('name') or '').upper()
-            if not nm.startswith(('EVCC', 'SGCC')) or not (lo <= cid <= hi):
+            if not nm.startswith(('EVCC', 'SGCC')):
+                continue
+            if full_opening and cid == -1:
+                at = 0                    # 全原版开场：记在首句对话上
+            elif lo <= cid <= hi:
+                at = cid
+            else:
                 continue
             f = nm + '.PNG'
-            if [stem, cid] not in refs.setdefault(f, []):
-                refs[f].append([stem, cid])
+            if [stem, at] not in refs.setdefault(f, []):
+                refs[f].append([stem, at])
 
     renamed = {}
     for f in sorted(refs):

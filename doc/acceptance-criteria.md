@@ -13,8 +13,7 @@
 - [ ] 跳转目标脚本存在（无悬空引用）；脚本数 == Steam 原档（363 个 `*_en.ws2`，无遗留还原脚本）
 - [ ] 宿主「第一句对话之前」的场景开场件（`SCENETITLE*` / `SGCC*` / 鉴赏钩子）仍在
 - [ ] **CG 解锁位点「不减」**：逐宿主的 `CG_ACHIEVEMENT` 数量不减、域内 `0b` 集合不减、`CG_PAGE` 的每个条目仍可置位（`script/audit/audit_cg_unlock.py` 第一组；全库口径另见 `audit_inline.py` 的「旗标位点守恒」）
-- [ ] **CG 解锁位点「不串号」**：4a 每个解锁对属于 Steam 编号集合；4b 有图名的解锁对等于 Steam **同一张图**的那一对；4c 还原段 `EVCC9XXX` 无一带解锁对（同闸第二组）—— 4b 不可省：只查集合会漏掉「合法值配错帧」
-- [ ] **三分区判据**（`splice_restoration.py` 的 `_keep_groups()`）：A 被覆盖区间的 Steam 解锁**提前**到删格前的存活格前缀（合规移动，不随显示走）；B 同名替换仍只搬 Steam 的 A/B；C 原版独有解锁一律抛弃（`EVCC9XXX` 不带解锁）（形状见 [call-chain.md](call-chain.md)「解锁指令的保留」，编号体系见 [file-formats.md](file-formats.md)「CG 解锁的旗标域」）
+- [ ] **CG 解锁位点「不串号」与隔离域全覆盖**：4a 每个 Steam 域解锁对属于 Steam 编号集合；4b 有图名的解锁对等于 Steam 同一张图的那一对；4c 还原段 `EVCC9XXX` 严禁落入 Steam 域（`1120..1509`）或调用 `CG_ACHIEVEMENT`；5a `CG_ACHIEVEMENT.WS2` 与 Steam 原版逐字节一致；5b–5d `CG_PAGE.WS2` 的 37 个隔离域条目（`B'=1650..1686`）与 16 个组旗标（`A'=1600..1615`）全部匹配 `resource/gallery_h_cgs.json` 且 0 死格（`script/audit/audit_cg_unlock.py`）
 - [ ] ws2 末尾 8 字节 == `(0x14 条数, 0f 条目数)` —— `MessageFlag.dat` 位图容量的来源，写错会实机崩溃（见 [engine-mechanics.md](engine-mechanics.md)「MessageFlag.dat」）
 - [ ] 官方 Steam 脚本定点修补（`resource/script_bugfixes.json`）逐条生效，且全库 363 个脚本 0 处 `LAYER_ORDER` 之外的非法槽名（`final_verification.check_script_bugfixes()`）
 - [ ] 视觉批次规范与图层遮挡守卫：相对 Steam 基线新增批外 `34`/`39`/`37`、异常 `64`/`65`/`66`、同批 `34 <slot>` 后对同槽发 `37 <slot>`（立绘同批自毁）、同句前同槽重复 `34`/覆写 `0xc9`（Steam 基线按 `text_map` 的 `drop` 口径同步忽略被删格边界，放行原生 4 处与删格造成的合法相邻）、产物端 `0x39` 帧号越界/孤儿/层数未知与无透明度改动的高槽不透明遮挡低槽均为 0（`final_verification.check_visual_batch_and_occlusion()`、`check_portrait_39_frames()`）
@@ -38,16 +37,11 @@
 
 ### 两层布局与语言包字体（产物级，`final_verification`）
 
-- [ ] `asset/Rio.arc`（根目录层）**不含** `.lng` / `NameTable.txt` —— 否则英文模式会看到中文；
-- [ ] `asset/zh-CN/Rio.arc` **只含**语言成员（`.lng` / `NameTable.txt`）；
-- [ ] `asset/zh-CN/{SysGraphic,Fonts,Graphic}.arc` 的成员都与根目录/Steam 原档不同（无冗余）；含 `Script.arc`（只发差异成员，官方语言包先例）；
-- [ ] `asset/zh-CN/AdvHDLang.dll` 存在（引擎靠它识别语言包）；
-- [ ] 语言包每个 PTF 的**内部族名**（id1）等于 `LegacyGame_utf8.lua` 请求的 `name`，且该 PTF **成员名**出现在 Lua 常量里（名字/成员名配套，否则 GDI 掉兜底字体）；
-- [ ] 字体槽字符集是 `GB2312_CHARSET`，不残留 `SHIFTJIS_CHARSET`；
-- [ ] 语言包 `AdvHDLang.dll` 的 `.rsrc` **只有一块 2052（简中）串表** + manifest，`LoadStringW` 逐条等于 `resource/AdvHDLang_zh.json`（否则设置界面文字全空 / 日英系统上显示日文英文；`check_lang_dll_strings()`）；串表 ID 集合 == 原件（`resource/AdvHDLang.orig.dll` 的 1033 块）；
-- [ ] 中文包 ws2 副本的 `0x8f`/`0x90` 文本**全部是合法 UTF-8**，且**根层字幕全为 ASCII**；
-- [ ] 安装器把 `WillPlus\AdvHD\LanguageSettings`（值名 = 游戏目录经 ANSI 转换）写成 `zh-CN` 或**空串**（英文）；判定 = Steam 客户端语言 / Windows 界面语言任一为中文，已有非空值则保留，`--lang=` 可覆盖；**仅 Windows** 执行，非 Windows 平台跳过并提示在游戏内选择；
-- [ ] `generate_payload` 回读：`backup + payload` 重放 == `asset`，且 `payload/zh-CN/` 与 `asset/zh-CN/` 逐文件哈希一致。
+- [ ] 独立外挂归档：`asset/PChip.arc`（37 张 `EVCC9XXX.PNG` + `SYS_GalleryCgH.pna` 35 层）、`asset/PGraphic.arc`（4 张 `EFMSK_03/09/11/21.PNG`）、`asset/PVoice.arc`（1,558 条 48000 Hz OGG + 967 条 `.soundlevel`）与根层 `asset/Script.arc`（`p_arc_routes.lua` + `p_gallery_hook.lua`）全部过 `arcbuild.verify()` 与 Lua 5.3 回归校验（含 `patch.arc` 优先覆盖与 `Se.arc` 兜底）
+- [ ] 语言包层 `asset/zh-CN/` 含 5 归档（`Rio.arc`, `Fonts.arc`, `Graphic.arc`, `Script.arc`, `SysGraphic.arc`）与 `AdvHDLang.dll`，且 `zh-CN/Script.arc` 仅含 2 个差异成员、与根层 `Script.arc` 正交叠加
+- [ ] 语言包每个 PTF 的内部族名（id1）等于 `LegacyGame_utf8.lua` 请求的 `name`，字符集为 `GB2312_CHARSET`，不残留 `SHIFTJIS_CHARSET`
+- [ ] 语言包 `AdvHDLang.dll` 只有一块 2052 串表 + manifest，`LoadStringW` 逐条等于 `resource/AdvHDLang_zh.json`
+- [ ] 中文包 ws2 副本的 `0x8f`/`0x90` 文本全部是合法 UTF-8，且根层字幕全为 ASCII
 
 ## 质量标准
 
@@ -110,16 +104,22 @@
 
 ## 实机测试清单
 
-- [x] 至少一位测试者完整通关一条角色线- [x] 12 个还原场景全部触发、CG 与语音正常、结束后正常续接- [x] 接缝处无重复台词、无缺失、无倒序；立绘 / BGM / SE / 蒙版正常；场景标题卡仍在- [x] 剧情文本、名字框、系统界面图片文案显示简体中文，无乱码、无越界错位- [x] `01` 条件出口处的场景能正常续接（不黑屏循环空对话框、不点击无反应）
-- [x] **消息数变多的还原场景不闪退**（定点样本 `CCB0013_EN`，`15 → 235` 句；机制见 [engine-mechanics.md](engine-mechanics.md)「MessageFlag.dat」）
-- [x] Steam 成就、保存 / 读取、菜单与系统功能不受影响- [ ] 文本层重排处（插入 `15`+`14` 的那些站点，如 `CCA0002_en`）的演出正常 —— 快进通关未单独盯过- [ ] `CCB2017` 两条分支各走一遍：扭扭乐（Steam 原段）→ 续接 `k=80`；一小时的Ｈ赌约 → 孤岛 18 行 → 回 `k=80`；并确认**选完选项后提示句消失**（不与下一句连成一段）、扭扭乐段台词带全角引号- [ ] `CCB2017` 分支专有项：H 分支首行立绘差分、`0b 1240` / `0b 1491` 不触发（已裁定，见 [restoration-targets.md](restoration-targets.md)「例外处理」）
-- [ ] 安装器**安装 / 卸载链路**在干净环境的实机验证（已有实机通关是直接覆盖 `asset/`）
-- [ ] **启动设置对话框随语言选择变中文**：语言包生效时界面文字/标题为中文（下拉项显示「中文(简体，中国)」）；在设置里改成 English → 确认重启后界面回到英文（机制见 [engine-mechanics.md](engine-mechanics.md)「启动设置对话框」）
-- [ ] **英文系统 / 日文系统**上只装了语言包目录时：设置界面仍是中文（单一块 2052 的回退行为），中文靠 GDI 字体链接渲染、无豆腐块（字体写死为 `MS Shell Dlg`，不能换）
-- [ ] 安装器**第一步选界面语言**（中文 / English，默认值取自环境，`--ui-lang=` 可跳过），选定后**只输出该语言**；阶段之间有清屏 + 分隔线（非终端时退化为空行）；游戏默认语言用 `--lang=zh-CN|en` 强制；冻结成单文件 exe 后默认语言判定仍能读到 Windows 界面语言（`ctypes` 打包问题见 [technical-solutions.md](technical-solutions.md)「发布形态」）
-- [ ] 首次安装的**默认语言**：中文环境安装后直接是中文；把 Steam 客户端语言和系统语言都看作非中文时默认英文（可用 `--lang=zh-CN|en` 强制，实机确认注册表值名与引擎读取一致）
+- [x] 至少一位测试者完整通关一条角色线
+- [x] 12 个还原场景全部触发、CG 与语音正常、结束后正常续接
+- [x] 接缝处无重复台词、无缺失、无倒序；立绘 / BGM / SE / 蒙版正常；场景标题卡仍在
+- [x] 剧情文本、名字框、系统界面图片文案显示简体中文，无乱码、无越界错位
+- [x] `01` 条件出口处的场景能正常续接（不黑屏循环空对话框、不点击无反应）
+- [x] 消息数变多的还原场景不闪退（定点样本 `CCB0013_EN`）
+- [x] Steam 成就、保存 / 读取、菜单与系统功能不受影响
+- [ ] 纯解压覆盖至干净 Steam 目录实机验证：外挂 `PChip.arc` / `PGraphic.arc` / `PVoice.arc` 正常加载，且叠加 `Cross_Channel_Uncensored_Patch/patch.arc` 优先级生效
+- [ ] `CCB2013` 全原版开场实机验证：直接显示 `EVCC9002.PNG` + `EFMSK_21.PNG` 转场 + `BGM013.OGG`
+- [ ] 10 页 H-CG 画廊实机验证：PAGE 10 按钮样式/位置/三态正常、16 组 H-CG 缩略图与大图浏览器翻页正常、Steam 组 35/37/114 新增差分正常浏览、全 CG 成就 `0xf0 18` 正常触发
+- [ ] 文本层重排处（如 `CCA0002_en`）演出与 `CCB2017` 两条选项分支实机走通
+- [ ] 启动设置对话框中英文切换与重启生效验证
 
 ## 发布标准
 
-- [ ] 全部验收标准检查通过、无已知严重 bug- [ ] `asset/` 全部归档 + `payload/` 增量与 `METADATA.json`（回读校验通过）+ 安装器可执行文件 + `SHA256SUMS`
-- [ ] 用户文档（安装 / 使用 / 卸载、常见问题、版权与授权）、版本号与更新日志（`VERSION`）、已知问题与兼容性说明- [ ] E1 / E2 全部 pass；E3 / E4 的未达项逐条列入「已知问题」清单- [ ] 安装包在干净环境测试通过
+- [ ] 全部验收标准检查通过、无已知严重缺陷（`mamba run -n EDA python script/build_patch.py --check` 0 failed）
+- [ ] `bash script/pack.sh` 生成纯解压发布目录与 zip（含 5 个根层交付包、`zh-CN/` 6 文件 + 4 份开源法律声明、安装说明）
+- [ ] 用户文档（安装 / 使用 / 卸载、常见问题、版权与授权）与 `VERSION` 同步更新
+- [ ] 纯解压发布包在干净 Steam 游戏目录实机验收通过

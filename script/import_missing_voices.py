@@ -44,11 +44,12 @@ if hasattr(sys.stdout, 'buffer'):
     sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
 
 ORIG_VOICE = ROOT / '..' / 'CROSS_CHANNEL_Original' / 'Voice.arc'
-ASSET_VOICE = ROOT / 'asset' / 'Voice.arc'
-BACKUP = ROOT / 'asset' / 'Voice.arc.before_import'
+PVOICE = ROOT / 'asset' / 'PVoice.arc'
+LEGACY_VOICE = ROOT / 'asset' / 'Voice.arc'
 ASSET_RIO = ROOT / 'asset' / 'Rio.arc'
 BACKUP_RIO = ROOT / 'backup' / 'Rio.arc'
 BACKUP_VOICE = ROOT / 'backup' / 'Voice.arc'
+CARRIED_SL = ROOT / 'resource' / 'carried_soundlevel.json'
 UNRESOLVED_RE = re.compile(r'^(.+?)（缺 (.+?)）$')
 
 # 目标采样率（对齐 Steam 语料）与 ffmpeg 位置（用环境变量 `CC_FFMPEG`，或 PATH 上的 `ffmpeg`）。
@@ -144,19 +145,27 @@ def main():
     args = ap.parse_args()
 
     need = wanted()
-    asset = list(arcbuild.read_raw(ASSET_VOICE))
-    have = {n.decode('utf-16-le').upper() for n, _ in asset}
-    print('待补语音 %d 条；asset/Voice.arc 现有 %d 个成员（%.1f MB）'
-          % (len(need), len(asset), sum(len(d) for _, d in asset) / 1e6))
+    backup_have = {n.decode('utf-16-le').upper() for n, _ in arcbuild.read_raw(BACKUP_VOICE)}
+    if PVOICE.exists():
+        pvoice = list(arcbuild.read_raw(PVOICE))
+    elif LEGACY_VOICE.exists():
+        # 首次迁移：直接提取旧 asset/Voice.arc 中相对 backup/Voice.arc 的增量成员
+        pvoice = [(n, d) for n, d in arcbuild.read_raw(LEGACY_VOICE)
+                  if n.decode('utf-16-le').upper() not in backup_have]
+        print('  [迁移] 从旧 asset/Voice.arc 提取 %d 个增量成员作为 PVoice.arc 基线' % len(pvoice))
+    else:
+        pvoice = []
+    have = backup_have | {n.decode('utf-16-le').upper() for n, _ in pvoice}
+    print('待补语音 %d 条；PVoice.arc 现有 %d 个成员（%.1f MB）'
+          % (len(need), len(pvoice), sum(len(d) for _, d in pvoice) / 1e6))
 
     got, absent = [], []
-    if need:
+    missing_need = [name for name in need if name.upper() not in have]
+    if missing_need:
         print('读取原版 %s ...' % ORIG_VOICE)
         orig = {n.decode('shift_jis', 'replace').upper(): d
                 for n, d in arcbuild.read_old_arc(ORIG_VOICE)}
-        for name in need:
-            if name.upper() in have:
-                continue
+        for name in missing_need:
             if name.upper() in orig:
                 got.append((name.upper(), orig[name.upper()]))
             else:
@@ -174,41 +183,57 @@ def main():
         got = [(n, resample_ogg(d) if (rates[n] is not None and rates[n] != TARGET_RATE) else d)
                for n, d in got]
 
-    # ② **全档扫描**：任何 != TARGET_RATE 的 OGG 一律重采样 —— **不只新补入的**。
-    #    此前只管新增 ⇒ 已在档的旧数据永不复查，于是 21 条 44100 长期残留在产物里。
-    #    名称形态不限（原版命名有带尾字母的 12 字符形式，按正则筛会漏）。
+    # ② **全档扫描**：PVoice.arc 里任何 != TARGET_RATE 的 OGG 一律重采样
     fixed = []
-    for i, (nb, d) in enumerate(asset):
+    for i, (nb, d) in enumerate(pvoice):
         nm = nb.decode('utf-16-le')
         if nm.upper().endswith('.OGG') and ogg_rate(d) not in (None, TARGET_RATE):
             fixed.append(nm)
-            asset[i] = (nb, resample_ogg(d))
+            pvoice[i] = (nb, resample_ogg(d))
     print('  全档扫描：残留 != %d Hz 的 OGG %d 条%s'
           % (TARGET_RATE, len(fixed), ('（例：%s）' % fixed[:3]) if fixed else ''))
-    print('  补入后总大小 +%.1f MB' % (sum(len(d) for _, d in got) / 1e6))
 
-    # 幂等：无新补入、且全档无残留 ⇒ **不重写 Voice.arc**（`CLAUDE.md` 幂等性要求）。
-    if not got and not fixed:
-        print('  无需补入、无采样率残留 ⇒ 不改动 Voice.arc')
+    # ③ 合并 .soundlevel 侧车（resource/carried_soundlevel.json），幂等
+    sl_added = sl_replaced = 0
+    out_map = {n.decode('utf-16-le').upper(): (n, d) for n, d in pvoice}
+    for n, d in got:
+        out_map[n.upper()] = (n.encode('utf-16-le'), d)
+    if CARRIED_SL.exists():
+        sl_doc = json.loads(CARRIED_SL.read_text(encoding='utf-8'))
+        for stem, val in sorted(sl_doc.items()):
+            if stem.startswith('_'):
+                continue
+            sl_name = stem + '.soundlevel'
+            sl_data = val.encode('ascii')
+            k = sl_name.upper()
+            if k not in out_map:
+                out_map[k] = (sl_name.encode('utf-16-le'), sl_data)
+                sl_added += 1
+            elif out_map[k][1] != sl_data:
+                out_map[k] = (out_map[k][0], sl_data)
+                sl_replaced += 1
+    if sl_added or sl_replaced:
+        print('  侧车 .soundlevel：新增 %d / 替换 %d' % (sl_added, sl_replaced))
+
+    # 幂等：PVoice.arc 已存在且无任何变更 ⇒ 不重写
+    if PVOICE.exists() and not got and not fixed and not sl_added and not sl_replaced:
+        print('  无需补入、无采样率残留 ⇒ 不改动 PVoice.arc')
         return 0
 
     if not args.write:
         print('\n（未指定 --write，未写入）')
         return 0
 
-    if not (BACKUP.exists() and arcbuild.same_file(BACKUP, ASSET_VOICE)):
-        arcbuild.write_arc(asset, BACKUP)
-        print('\n[备份] asset/Voice.arc -> %s' % BACKUP)
-
-    out = list(asset) + [(n.encode('utf-16-le'), d) for n, d in got]
-    arcbuild.write_arc(out, ASSET_VOICE)
-    back = {n.decode('utf-16-le').upper() for n, _ in arcbuild.read_raw(ASSET_VOICE)}
+    # 按成员名排序，确保重建顺序确定、哈希稳定
+    out = [out_map[k] for k in sorted(out_map)]
+    arcbuild.write_arc(out, PVOICE)
+    back = {n.decode('utf-16-le').upper() for n, _ in arcbuild.read_raw(PVOICE)}
     miss = [n for n, _ in got if n not in back]
     if miss:
         raise SystemExit('[失败] 回读缺少：%s' % miss[:5])
-    count, size, _ = arcbuild.verify(ASSET_VOICE)
-    print('[写入] 新增 %d 条；回读校验通过（%d 成员，%d 字节，无 padding）'
-          % (len(got), count, size))
+    count, size, _ = arcbuild.verify(PVOICE, expect_count=len(out))
+    print('[写入] asset/PVoice.arc：新增语音 %d 条；回读校验通过（%d 成员，%.2f MB，无 padding）'
+          % (len(got), count, size / 1024 / 1024))
     return 0
 
 

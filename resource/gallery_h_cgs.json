@@ -1,0 +1,192 @@
+{
+  "_description": "CROSS†CHANNEL H-CG 画廊扩展定义（单一事实来源）。隔离旗标域：A' = 1600..1615（16 组独立 H-CG，置于 Page 10 整页 4x4），B' = 1650..1686（37 张 EVCC9XXX 差分：34 张独立组 + 3 张并入 Steam 现有组 35/37/114）。完全避开 Steam 原版 CG 域（A=1120..1248, B=1260..1509）与 CG_ACHIEVEMENT.WS2，零成就冲突。",
+  "a_range": [1600, 1615],
+  "b_range": [1650, 1686],
+  "page10_groups": [
+    {
+      "group_no": 130,
+      "slot": 1,
+      "flag_a": 1600,
+      "thumb": "EVCC9000.PNG",
+      "variants": [
+        {"file": "EVCC9000.PNG", "flag_b": 1650, "orig": "EVCC0012.PNG"}
+      ]
+    },
+    {
+      "group_no": 131,
+      "slot": 2,
+      "flag_a": 1601,
+      "thumb": "EVCC9001.PNG",
+      "variants": [
+        {"file": "EVCC9001.PNG", "flag_b": 1651, "orig": "EVCC0013.PNG"},
+        {"file": "EVCC9001A.PNG", "flag_b": 1652, "orig": "EVCC0013A.PNG"}
+      ]
+    },
+    {
+      "group_no": 132,
+      "slot": 3,
+      "flag_a": 1602,
+      "thumb": "EVCC9002.PNG",
+      "variants": [
+        {"file": "EVCC9002.PNG", "flag_b": 1653, "orig": "EVCC0014.PNG"},
+        {"file": "EVCC9002A.PNG", "flag_b": 1654, "orig": "EVCC0014A.PNG"},
+        {"file": "EVCC9002B.PNG", "flag_b": 1655, "orig": "EVCC0014B.PNG"}
+      ]
+    },
+    {
+      "group_no": 133,
+      "slot": 4,
+      "flag_a": 1603,
+      "thumb": "EVCC9003.PNG",
+      "variants": [
+        {"file": "EVCC9003.PNG", "flag_b": 1656, "orig": "EVCC0015.PNG"},
+        {"file": "EVCC9003A.PNG", "flag_b": 1657, "orig": "EVCC0015A.PNG"}
+      ]
+    },
+    {
+      "group_no": 134,
+      "slot": 5,
+      "flag_a": 1604,
+      "thumb": "EVCC9005.PNG",
+      "variants": [
+        {"file": "EVCC9005.PNG", "flag_b": 1658, "orig": "EVCC0002.PNG"},
+        {"file": "EVCC9005B.PNG", "flag_b": 1659, "orig": "EVCC0002B.PNG"}
+      ]
+    },
+    {
+      "group_no": 135,
+      "slot": 6,
+      "flag_a": 1605,
+      "thumb": "EVCC9008.PNG",
+      "variants": [
+        {"file": "EVCC9008.PNG", "flag_b": 1660, "orig": "EVCC0048.PNG"},
+        {"file": "EVCC9008A.PNG", "flag_b": 1661, "orig": "EVCC0048A.PNG"},
+        {"file": "EVCC9008B.PNG", "flag_b": 1662, "orig": "EVCC0048B.PNG"}
+      ]
+    },
+    {
+      "group_no": 136,
+      "slot": 7,
+      "flag_a": 1606,
+      "thumb": "EVCC9009.PNG",
+      "variants": [
+        {"file": "EVCC9009.PNG", "flag_b": 1663, "orig": "EVCC0047.PNG"},
+        {"file": "EVCC9009A.PNG", "flag_b": 1664, "orig": "EVCC0047A.PNG"}
+      ]
+    },
+    {
+      "group_no": 137,
+      "slot": 8,
+      "flag_a": 1607,
+      "thumb": "EVCC9010.PNG",
+      "variants": [
+        {"file": "EVCC9010.PNG", "flag_b": 1665, "orig": "EVCC0019.PNG"},
+        {"file": "EVCC9010A.PNG", "flag_b": 1666, "orig": "EVCC0019A.PNG"}
+      ]
+    },
+    {
+      "group_no": 138,
+      "slot": 9,
+      "flag_a": 1608,
+      "thumb": "EVCC9011.PNG",
+      "variants": [
+        {"file": "EVCC9011.PNG", "flag_b": 1667, "orig": "EVCC0020.PNG"},
+        {"file": "EVCC9011A.PNG", "flag_b": 1668, "orig": "EVCC0020A.PNG"}
+      ]
+    },
+    {
+      "group_no": 139,
+      "slot": 10,
+      "flag_a": 1609,
+      "thumb": "EVCC9012.PNG",
+      "variants": [
+        {"file": "EVCC9012.PNG", "flag_b": 1669, "orig": "EVCC0018.PNG"},
+        {"file": "EVCC9012A.PNG", "flag_b": 1670, "orig": "EVCC0018A.PNG"},
+        {"file": "EVCC9012B.PNG", "flag_b": 1671, "orig": "EVCC0018B.PNG"}
+      ]
+    },
+    {
+      "group_no": 140,
+      "slot": 11,
+      "flag_a": 1610,
+      "thumb": "EVCC9013.PNG",
+      "variants": [
+        {"file": "EVCC9013.PNG", "flag_b": 1672, "orig": "EVCC0034.PNG"},
+        {"file": "EVCC9013A.PNG", "flag_b": 1673, "orig": "EVCC0034A.PNG"}
+      ]
+    },
+    {
+      "group_no": 141,
+      "slot": 12,
+      "flag_a": 1611,
+      "thumb": "EVCC9014.PNG",
+      "variants": [
+        {"file": "EVCC9014.PNG", "flag_b": 1674, "orig": "EVCC0035.PNG"}
+      ]
+    },
+    {
+      "group_no": 142,
+      "slot": 13,
+      "flag_a": 1612,
+      "thumb": "EVCC9015.PNG",
+      "variants": [
+        {"file": "EVCC9015.PNG", "flag_b": 1675, "orig": "EVCC0037.PNG"}
+      ]
+    },
+    {
+      "group_no": 143,
+      "slot": 14,
+      "flag_a": 1613,
+      "thumb": "EVCC9016.PNG",
+      "variants": [
+        {"file": "EVCC9016.PNG", "flag_b": 1676, "orig": "EVCC0038.PNG"},
+        {"file": "EVCC9016A.PNG", "flag_b": 1677, "orig": "EVCC0038A.PNG"}
+      ]
+    },
+    {
+      "group_no": 144,
+      "slot": 15,
+      "flag_a": 1614,
+      "thumb": "EVCC9017.PNG",
+      "variants": [
+        {"file": "EVCC9017.PNG", "flag_b": 1678, "orig": "EVCC0030.PNG"},
+        {"file": "EVCC9017A.PNG", "flag_b": 1679, "orig": "EVCC0030A.PNG"},
+        {"file": "EVCC9017B.PNG", "flag_b": 1680, "orig": "EVCC0030B.PNG"},
+        {"file": "EVCC9017C.PNG", "flag_b": 1681, "orig": "EVCC0030C.PNG"}
+      ]
+    },
+    {
+      "group_no": 145,
+      "slot": 16,
+      "flag_a": 1615,
+      "thumb": "EVCC9018.PNG",
+      "variants": [
+        {"file": "EVCC9018.PNG", "flag_b": 1682, "orig": "EVCC0031.PNG"},
+        {"file": "EVCC9018A.PNG", "flag_b": 1683, "orig": "EVCC0031A.PNG"}
+      ]
+    }
+  ],
+  "merged_variants": [
+    {
+      "steam_group_no": 35,
+      "steam_base": "EVCC0017",
+      "file": "EVCC9006B.PNG",
+      "flag_b": 1684,
+      "orig": "EVCC0017B.PNG"
+    },
+    {
+      "steam_group_no": 37,
+      "steam_base": "EVCC0027",
+      "file": "EVCC9007B.PNG",
+      "flag_b": 1685,
+      "orig": "EVCC0027B.PNG"
+    },
+    {
+      "steam_group_no": 114,
+      "steam_base": "SGCC0020",
+      "file": "EVCC9004.PNG",
+      "flag_b": 1686,
+      "orig": "SGCC0020.PNG"
+    }
+  ]
+}

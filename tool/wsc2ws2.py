@@ -355,6 +355,9 @@ class _Emitter:
         if close_textbox:
             self.raw(b'\x16\x00\x00')
             self.textbox_open = False
+            # 对话框是本发射器自己关的：此后第一次开框必须真实发射，
+            # 不能再当作「宿主已开框」被切片模式吞掉（切片以 CG 开场时才会先于首句对话走到这里）
+            self._lead_textbox_suppressed = True
         self.raw(b'\x64\x00')
         self.vis_batch = kind
         self.vis_fade = fade

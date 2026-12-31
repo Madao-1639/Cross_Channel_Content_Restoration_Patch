@@ -373,7 +373,16 @@ def main():
             ins_at = host_ins[j].offset if host_ins[j].opcode == 0x15 else dl[sc['keep']].offset
         else:
             ins_at = dl[-1].offset + dl[-1].size
-        prefix = host_raw[:ins_at]
+        # `keep == 0 and lo_eff == 0`（从脚本开头起整段替换为原版）时，丢弃 Steam 假开场画面/BGM，
+        # 仅保留 Steam 前缀里的 Steam API 相关指令（如 `0xf0` 成就），开场演出完全取自原版。
+        full_opening = (sc['keep'] == 0 and lo_eff == 0)
+        if full_opening:
+            prefix = b''.join(
+                host_raw[i.offset:i.offset + i.size]
+                for i in host_ins if i.offset < ins_at and i.opcode == 0xf0
+            )
+        else:
+            prefix = host_raw[:ins_at]
 
         # ---- 解锁指令保留：被切除区间 [ins_at, 末句对话之后) 里「旗标全库唯一」的组前置 ----
         s_ins = ws2disasm.disassemble(ws2.decode(steam[host.upper()]))
@@ -387,6 +396,11 @@ def main():
         if lo_eff >= len(wdl):
             raise SystemExit('%s lo_eff %d 越界' % (stem, lo_eff))
         start = wdl[lo_eff].offset
+        # 从脚本开头起替换（`keep == 0 and lo_eff == 0`）：起点前移至原版头部回想跳表（`0x06`）之后，
+        # 完整保留原版首句对话前的开场 CG / 蒙版 / BGM 等演出指令。
+        if full_opening:
+            head_jmps = [i for i in win if i.offset < start and i.opcode == 0x06]
+            start = (head_jmps[-1].offset + head_jmps[-1].size) if head_jmps else 0
         # 插入段终点：hi 是场景末句 -> 取到该句之后、`ff` 之前的场景末尾事件（等待/停 BGM 等）；
         # hi 是交接点（场景在本脚本之后还有内容）-> 只取到该句末，不能越界吞掉后继脚本的内容。
         if sc['hi'] == len(wdl) - 1:
